@@ -21,23 +21,35 @@ on:
       - 'engine/crates/xerj-autoindex/src/init.rs'
       - '.github/workflows/antigravity-plugin.yml'
 
+permissions:
+  contents: read
+
+concurrency:
+  group: antigravity-plugin-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   plugin-e2e:
     name: Plugin & 25-Tool MCP E2E (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Static syntax & manifest checks
+      - name: Static syntax & manifest checks (Linux)
+        if: runner.os == 'Linux'
         shell: bash
+        run: |
+          python3 -m py_compile plugins/antigravity/xerj/hooks/session_start.py tests/antigravity/verify_e2e.py
+          python3 -c "import json; [json.load(open(f, encoding='utf-8')) for f in ['plugins/antigravity/xerj/plugin.json','plugins/antigravity/xerj/hooks.json','plugins/antigravity/xerj/mcp_config.json']]"
+
+      - name: Static syntax & manifest checks (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           python -m py_compile plugins/antigravity/xerj/hooks/session_start.py tests/antigravity/verify_e2e.py
           python -c "import json; [json.load(open(f, encoding='utf-8')) for f in ['plugins/antigravity/xerj/plugin.json','plugins/antigravity/xerj/hooks.json','plugins/antigravity/xerj/mcp_config.json']]"
@@ -69,9 +81,16 @@ jobs:
   rust-init-tests:
     name: Rust xerj init Antigravity tests
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@032958afbdc797a9164d3bc0b56325c1308924a5 # 1.97.1
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: engine
+
       - name: Test xerj-autoindex init module
         working-directory: engine
         run: cargo test --locked -p xerj-autoindex init::

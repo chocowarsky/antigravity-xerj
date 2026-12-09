@@ -1070,7 +1070,11 @@ pub(crate) fn run_init_with_platforms(
         out.push(register_mcp(&cwd.join(".factory/mcp.json"), url, dry)?);
     }
     if cwd.join(".agents").is_dir() || force(Platform::Antigravity) {
-        out.push(register_mcp(&cwd.join(".agents/mcp_config.json"), url, dry)?);
+        out.push(register_mcp(
+            &cwd.join(".agents/mcp_config.json"),
+            url,
+            dry,
+        )?);
         out.push(write_teaching_file(
             &cwd.join(".agents/skills/xerj/SKILL.md"),
             &skill_md(),
@@ -2602,9 +2606,18 @@ mod tests {
         let d = tmp();
         fs::create_dir_all(d.path().join(".agents")).unwrap();
         let lines = run_init_in(d.path(), "http://127.0.0.1:9200", false).unwrap();
-        assert!(has_report(&lines, "wrote", ".agents/mcp_config.json"), "{lines:?}");
-        assert!(has_report(&lines, "wrote", ".agents/skills/xerj/SKILL.md"), "{lines:?}");
-        assert!(has_report(&lines, "wrote", ".agents/skills/xerj-hub/SKILL.md"), "{lines:?}");
+        assert!(
+            has_report(&lines, "wrote", ".agents/mcp_config.json"),
+            "{lines:?}"
+        );
+        assert!(
+            has_report(&lines, "wrote", ".agents/skills/xerj/SKILL.md"),
+            "{lines:?}"
+        );
+        assert!(
+            has_report(&lines, "wrote", ".agents/skills/xerj-hub/SKILL.md"),
+            "{lines:?}"
+        );
         let cfg: Value = serde_json::from_str(
             &fs::read_to_string(d.path().join(".agents/mcp_config.json")).unwrap(),
         )
