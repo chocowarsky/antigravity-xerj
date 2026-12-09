@@ -68,8 +68,15 @@ Observed output:
   - `xerj_brain_overview` on `zenquiz`: `2516` nodes, `438` edges (`samedir@2`, `sequence@2`, `pathcite@1`, `mdlink@2`), `embedder: "sentence-transformers/all-MiniLM-L6-v2"`.
   - `xerj gain`: `19` user searches served (`84.0%` hit rate), `p50 29ms · p95 85ms`.
 
-## 3. Explicit Boundaries & Scope Notes
+## 3. Cross-Platform & Rust Engine CI Proof (`antigravity-plugin.yml`)
 
-- **Rust `xerj init --platform antigravity` (`engine/crates/xerj-autoindex/src/init.rs`):** Edited with matching unit tests (`antigravity_workspace_config_and_skills_follow_agents_marker` and `--platform antigravity` coverage), **not compiled locally** because `cargo`/`rustc` is not installed on this Windows host; verified via `.github/workflows/antigravity-plugin.yml` (`cargo test --locked -p xerj-autoindex init::`).
-- **POSIX scripts (`install-antigravity.sh`, `verify-antigravity.sh`):** Validated structurally and scheduled on `ubuntu-latest` in `.github/workflows/antigravity-plugin.yml`; not executed directly on Windows.
-- **XERJ Query-1 (`xerj_facts_ask`):** CLI/installer wiring (`--facts-model-dir` / `XERJ_FACTS_MODEL_DIR`) is implemented and checked in `install-antigravity.ps1`/`.sh` and `session_start.py`; live `/_facts` execution requires installing with `-WithModel` / `--with-model`.
+Verified on GitHub Actions workflow **`Antigravity Native Plugin Verification`** (run `48337563063`, commit `058fab21f`):
+
+- **`Plugin & 25-Tool MCP E2E (ubuntu-latest)`** — **passed** (`23s`, `verify-antigravity.sh --benchmark` against `xerj v1.0.0-rc.105`)
+- **`Plugin & 25-Tool MCP E2E (windows-latest)`** — **passed** (`1m40s`, `verify-antigravity.ps1 -Benchmark` against `xerj v1.0.0-rc.105`)
+- **`Rust xerj init Antigravity tests`** — **passed** (`2m2s`, `cargo test --locked -p xerj-autoindex init::` on `ubuntu-latest`)
+
+## 4. Explicit Boundaries & Scope Notes
+
+- **Local Windows host:** `cargo`/`rustc` is not installed on this local Windows machine, so `engine/crates/xerj-autoindex/src/init.rs` was compiled and verified on `ubuntu-latest` CI (`cargo test --locked -p xerj-autoindex init::`, run `48337563063`).
+- **XERJ Query-1 (`xerj_facts_ask`):** CLI/installer wiring (`--facts-model-dir` / `XERJ_FACTS_MODEL_DIR`) is implemented in `install-antigravity.ps1`/`.sh` and `session_start.py`; live `/_facts` execution requires installing with `-WithModel` / `--with-model`.
