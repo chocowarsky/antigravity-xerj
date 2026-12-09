@@ -665,7 +665,10 @@ def run_verification(args: argparse.Namespace) -> dict:
         assert "sample-ref" in cf_txt or "feedback" in cf_txt.lower()
 
         # Live index_stale reanchoring proof: shift rotator.py down 5 lines without re-indexing!
+        # Bump mtime +5s so sub-second runs on fast Linux runners always trigger staleness check.
         py_file.write_text("\n\n\n\n\n" + py_file.read_text(encoding="utf-8"), encoding="utf-8")
+        future_ts = time.time() + 5.0
+        os.utime(py_file, (future_ts, future_ts))
         _, stale_def_txt, ms = mcp.call("xerj_def", {"symbol": "rotate_wal_segment", "prefix": custom_prefix})
         record("xerj_def_stale_reanchor", ms)
         stale_obj = json.loads(stale_def_txt)
