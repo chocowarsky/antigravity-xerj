@@ -316,10 +316,33 @@ def run_hook(
 
 def run_verification(args: argparse.Namespace) -> dict:
     repo_root = Path(__file__).resolve().parents[2]
+    mirror_dir = repo_root / "plugins" / "antigravity" / "xerj"
+    root_bundle_files = [
+        "plugin.json",
+        "mcp_config.json",
+        "hooks.json",
+        "assets/logo.svg",
+        "hooks/session_start.py",
+        "hooks/run_session_start.cmd",
+        "rules/AGENTS.md",
+        "skills/xerj/SKILL.md",
+        "skills/xerj-find/SKILL.md",
+        "skills/xerj-hub/SKILL.md",
+        "skills/xerj-index/SKILL.md",
+        "skills/xerj-memory/SKILL.md",
+    ]
+    for rel in root_bundle_files:
+        root_f = repo_root / rel
+        mir_f = mirror_dir / rel
+        assert root_f.is_file() and mir_f.is_file(), f"Missing plugin file {rel}"
+        assert root_f.read_bytes() == mir_f.read_bytes(), (
+            f"Root plugin file {rel} drifted from plugins/antigravity/xerj/{rel}"
+        )
+
     plugin_dir = (
         Path.home() / ".gemini" / "config" / "plugins" / "xerj"
         if args.validate_installed
-        else repo_root / "plugins" / "antigravity" / "xerj"
+        else repo_root
     )
     xerj_bin = find_xerj_binary(args.binary)
     embed_mode = "neural" if args.neural else "lexical"
@@ -328,6 +351,9 @@ def run_verification(args: argparse.Namespace) -> dict:
 
     print(f"==> Validating plugin contract at {plugin_dir}...")
     contract_summary = validate_plugin_contract(plugin_dir, xerj_bin, args.validate_installed)
+    if args.validate_installed:
+        # Also verify repo root passes strict validation
+        validate_plugin_contract(repo_root, xerj_bin, False)
     print(f" ok  Plugin contract passed ({contract_summary})")
 
     temp_root = Path(tempfile.mkdtemp(prefix="xerj-agy-e2e-"))

@@ -4,6 +4,14 @@ on:
   push:
     branches: [main]
     paths:
+      - 'plugin.json'
+      - 'mcp_config.json'
+      - 'hooks.json'
+      - 'hooks/**'
+      - 'rules/**'
+      - 'skills/**'
+      - 'assets/**'
+      - 'README.md'
       - 'plugins/antigravity/**'
       - 'scripts/install-antigravity.*'
       - 'scripts/verify-antigravity.*'
@@ -13,6 +21,14 @@ on:
       - '.github/workflows/antigravity-plugin.yml'
   pull_request:
     paths:
+      - 'plugin.json'
+      - 'mcp_config.json'
+      - 'hooks.json'
+      - 'hooks/**'
+      - 'rules/**'
+      - 'skills/**'
+      - 'assets/**'
+      - 'README.md'
       - 'plugins/antigravity/**'
       - 'scripts/install-antigravity.*'
       - 'scripts/verify-antigravity.*'
@@ -44,15 +60,15 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          python3 -m py_compile plugins/antigravity/xerj/hooks/session_start.py tests/antigravity/verify_e2e.py
-          python3 -c "import json; [json.load(open(f, encoding='utf-8')) for f in ['plugins/antigravity/xerj/plugin.json','plugins/antigravity/xerj/hooks.json','plugins/antigravity/xerj/mcp_config.json']]"
+          python3 -m py_compile hooks/session_start.py plugins/antigravity/xerj/hooks/session_start.py tests/antigravity/verify_e2e.py
+          python3 -c "import json; [json.load(open(f, encoding='utf-8')) for f in ['plugin.json','hooks.json','mcp_config.json','plugins/antigravity/xerj/plugin.json','plugins/antigravity/xerj/hooks.json','plugins/antigravity/xerj/mcp_config.json']]"
 
       - name: Static syntax & manifest checks (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          python -m py_compile plugins/antigravity/xerj/hooks/session_start.py tests/antigravity/verify_e2e.py
-          python -c "import json; [json.load(open(f, encoding='utf-8')) for f in ['plugins/antigravity/xerj/plugin.json','plugins/antigravity/xerj/hooks.json','plugins/antigravity/xerj/mcp_config.json']]"
+          python -m py_compile hooks/session_start.py plugins/antigravity/xerj/hooks/session_start.py tests/antigravity/verify_e2e.py
+          python -c "import json; [json.load(open(f, encoding='utf-8')) for f in ['plugin.json','hooks.json','mcp_config.json','plugins/antigravity/xerj/plugin.json','plugins/antigravity/xerj/hooks.json','plugins/antigravity/xerj/mcp_config.json']]"
 
       - name: Install official XERJ release binary (Linux)
         if: runner.os == 'Linux'

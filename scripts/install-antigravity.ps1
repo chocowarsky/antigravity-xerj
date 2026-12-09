@@ -36,7 +36,11 @@ function Write-Step($msg) { Write-Host "==> $msg" -ForegroundColor Yellow }
 function Write-Okay($msg) { Write-Host " ok  $msg" -ForegroundColor Green }
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$PluginSrc = Join-Path $RepoRoot "plugins\antigravity\xerj"
+$PluginSrc = if (Test-Path (Join-Path $RepoRoot "plugin.json")) {
+  $RepoRoot
+} else {
+  Join-Path $RepoRoot "plugins\antigravity\xerj"
+}
 if (-not (Test-Path (Join-Path $PluginSrc "plugin.json"))) {
   throw "Native Antigravity plugin source not found at $PluginSrc"
 }
@@ -89,8 +93,11 @@ if (Test-Path $PluginDest) {
 }
 
 Write-Step "Installing native Antigravity plugin to $PluginDest..."
-Get-ChildItem -Path $PluginSrc -Force | ForEach-Object {
-  Copy-Item -Recurse -Force -Path $_.FullName -Destination $PluginDest
+foreach ($item in @("plugin.json", "mcp_config.json", "hooks.json", "README.md", "assets", "hooks", "rules", "skills")) {
+  $itemPath = Join-Path $PluginSrc $item
+  if (Test-Path $itemPath) {
+    Copy-Item -Recurse -Force -Path $itemPath -Destination $PluginDest
+  }
 }
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)

@@ -1,6 +1,6 @@
 # Antigravity Native XERJ Verification Receipt
 
-Recorded on **2026-12-09** against **`chocowarsky/xerj`** (`main`) using official release binary **`xerj v1.0.0-rc.105`** on **Windows 11 (`x86_64`)** with **Google Antigravity (`agy.exe`)** and **Python 3.14**.
+Recorded on **2026-12-09** against **`chocowarsky/antigravity-xerj`** (`main`) using official release binary **`xerj v1.0.0-rc.105`** on **Windows 11 (`x86_64`)** with **Google Antigravity (`agy.exe`)** and **Python 3.14**.
 
 ## 1. Pre-Fix Audit: Failing Controls Observed Before Fixes
 

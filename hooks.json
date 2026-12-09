@@ -1,0 +1,11 @@
+{
+  "xerj-session-bootstrap": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "hooks/run_session_start.cmd",
+        "timeout": 5
+      }
+    ]
+  }
+}

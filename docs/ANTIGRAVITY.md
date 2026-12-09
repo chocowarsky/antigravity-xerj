@@ -1,15 +1,16 @@
 # Native Google Antigravity Integration (Always-On)
 
-This fork ships a native **Google Antigravity** plugin bundle at
-[`plugins/antigravity/xerj/`](../plugins/antigravity/xerj/) plus CLI wiring in
-`xerj init --platform antigravity` designed to make XERJ Antigravity's
-**always-on, #1 default search, symbol-navigation, and memory engine**.
+`antigravity-xerj` ships a native **Google Antigravity** plugin bundle at the
+repository root (mirrored at [`plugins/antigravity/xerj/`](../plugins/antigravity/xerj/))
+plus CLI wiring in `xerj init --platform antigravity` designed to make XERJ
+Antigravity's **always-on, #1 default search, symbol-navigation, and memory
+engine**.
 
 ## Why This Integration Is Native Antigravity
 
-| Surface | Claude Code / Cursor / Gemini CLI | Native Antigravity (`plugins/antigravity/xerj/`) |
+| Surface | Claude Code / Cursor / Gemini CLI | Native Antigravity (`antigravity-xerj`) |
 |---|---|---|
-| Plugin manifest | `.claude-plugin/plugin.json` / `.cursor/` | `plugin.json` (`displayName`, `logo`, 3 `suggestedPrompts`, validated by `agy plugin validate --strict`) |
+| Plugin manifest | `.claude-plugin/plugin.json` / `.cursor/` | Root `plugin.json` (`displayName`, `logo`, 3 `suggestedPrompts`, validated by `agy plugin validate --strict`) |
 | MCP registration | `.mcp.json` / `.gemini/settings.json` | `mcp_config.json` (bundled with plugin lifecycle at `~/.gemini/config/plugins/xerj/`, or workspace `.agents/mcp_config.json`) |
 | Session lifecycle hook | Claude `PreToolUse` / Gemini `AfterTool` (`additionalContext`, ms timeouts) | `hooks.json` `SessionStart` emitting Antigravity's `{"injectSteps": [{"systemMessage": ...}]}` protojson (`timeout` in seconds) via polyglot `hooks/run_session_start.cmd` |
 | Always-on instructions | `CLAUDE.md` / `.cursor/rules/*.mdc` | `rules/AGENTS.md` (unconditionally loaded while plugin is enabled) |
@@ -55,10 +56,10 @@ What the installer sets up automatically:
 
 ### Direct `agy` CLI Plugin Install (Plugin Only)
 
-Ensure `xerj` is installed and on your `PATH` (restart your shell/IDE after running `get.ps1` or `get`), then:
+Ensure `xerj` is installed and on your `PATH` (restart your shell/IDE after running `get.ps1` or `get`), then install directly from the repository root:
 
 ```bash
-agy plugin install https://github.com/chocowarsky/xerj/tree/main/plugins/antigravity/xerj
+agy plugin install https://github.com/chocowarsky/antigravity-xerj
 ```
 
 ### Project-Local Wiring (`xerj init`)
@@ -77,7 +78,7 @@ This writes `.agents/mcp_config.json` and `.agents/skills/xerj/SKILL.md` (and `x
 agy plugin validate --strict ~/.gemini/config/plugins/xerj
 ```
 
-Run the automated end-to-end verification suite (validates plugin, tests `SessionStart` hook across cold/custom-prefix/auth/fail-open states, generates real Code/Markdown/JSONL/CSV/PDF fixtures, verifies `--embed-mode neural` + all 25 MCP tools + `index_stale` reanchoring + benchmark, and cleans up):
+Run the automated end-to-end verification suite (validates root & installed plugin, tests `SessionStart` hook across cold/custom-prefix/auth/fail-open states, generates real Code/Markdown/JSONL/CSV/PDF fixtures, verifies `--embed-mode neural` + all 25 MCP tools + `index_stale` reanchoring + benchmark, and cleans up):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\verify-antigravity.ps1 -ValidateInstalled -Neural -Benchmark

@@ -1,8 +1,8 @@
 {
   "name": "xerj",
   "displayName": "XERJ",
-  "version": "1.1.0",
-  "description": "Always-on local AI search engine and MCP server for Antigravity: auto-start daemon, neural BERT + BM25 hybrid search, tree-sitter symbol lookup, background workspace auto-indexing, persistent memory, and Corpus Hub.",
+  "version": "1.2.0",
+  "description": "Antigravity-native fork of xerj-org/xerj: always-on local AI search engine (neural BERT + BM25 + hybrid), tree-sitter symbol lookup, SessionStart auto-wake & workspace auto-indexing, 25 MCP tools, persistent memory, and Corpus Hub.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Search this workspace for our main architecture or error-handling flow using XERJ",
@@ -10,9 +10,9 @@
     "Recall and update our architectural decisions in XERJ agent memory"
   ],
   "author": {
-    "name": "xerj-org (upstream) / chocowarsky (Antigravity native plugin)",
+    "name": "xerj-org (upstream) / chocowarsky (Antigravity-native fork)",
     "url": "https://github.com/chocowarsky"
   },
-  "homepage": "https://xerj.org/for-agents",
-  "repository": "https://github.com/chocowarsky/xerj"
+  "homepage": "https://github.com/chocowarsky/antigravity-xerj",
+  "repository": "https://github.com/chocowarsky/antigravity-xerj"
 }

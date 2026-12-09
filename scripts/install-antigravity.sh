@@ -75,7 +75,11 @@ done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-PLUGIN_SRC="$REPO_ROOT/plugins/antigravity/xerj"
+if [ -f "$REPO_ROOT/plugin.json" ]; then
+  PLUGIN_SRC="$REPO_ROOT"
+else
+  PLUGIN_SRC="$REPO_ROOT/plugins/antigravity/xerj"
+fi
 PLUGIN_DEST="$HOME/.gemini/config/plugins/xerj"
 
 if [ ! -f "$PLUGIN_SRC/plugin.json" ]; then
@@ -132,7 +136,11 @@ if [ "$WITH_MODEL" = "1" ]; then
 fi
 
 mkdir -p "$PLUGIN_DEST"
-cp -R "$PLUGIN_SRC"/. "$PLUGIN_DEST"/
+for item in plugin.json mcp_config.json hooks.json README.md assets hooks rules skills; do
+  if [ -e "$PLUGIN_SRC/$item" ]; then
+    cp -R "$PLUGIN_SRC/$item" "$PLUGIN_DEST"/
+  fi
+done
 chmod +x "$PLUGIN_DEST/hooks/run_session_start.cmd" "$PLUGIN_DEST/hooks/session_start.py" || true
 
 EXTRA_ENV=""

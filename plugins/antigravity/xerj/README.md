@@ -1,8 +1,8 @@
 # XERJ Native Plugin for Antigravity
 
 Always-on, zero-touch native Antigravity plugin bundle for
-[XERJ](https://github.com/chocowarsky/xerj), the local-first Rust search engine
-and MCP server for AI agents.
+[`antigravity-xerj`](https://github.com/chocowarsky/antigravity-xerj), the
+Antigravity-native fork of [`xerj-org/xerj`](https://github.com/xerj-org/xerj).
 
 ## Included
 
@@ -31,8 +31,8 @@ macOS / Linux:
 bash ./scripts/install-antigravity.sh
 ```
 
-Or install only the plugin bundle directly via `agy` CLI (after installing `xerj` on `PATH`):
+Or install directly from the repository root via `agy` CLI (after installing `xerj` on `PATH`):
 
 ```bash
-agy plugin install https://github.com/chocowarsky/xerj/tree/main/plugins/antigravity/xerj
+agy plugin install https://github.com/chocowarsky/antigravity-xerj
 ```
