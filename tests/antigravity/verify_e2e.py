@@ -2,18 +2,19 @@
 """End-to-end verification harness for XERJ Native Antigravity integration.
 
 Verifies:
-1. Static native Antigravity plugin contract (plugin.json, hooks.json,
-   mcp_config.json, rules/AGENTS.md, 5 skills, assets/logo.svg) + `agy plugin
-   validate --strict` (and `agy plugin list --json` when --validate-installed).
-2. SessionStart hook state matrix (missing binary fail-open, unsafe $HOME,
-   oversized cap, custom-prefix reuse without duplication, authenticated loopback
-   node via admin.key, and polyglot launcher execution).
+1. Root plugin parity with plugins/antigravity/xerj/, static manifest/hook/skill
+   contract, `agy plugin validate --strict`, and `agy plugin list --json`.
+2. SessionStart hook state matrix (custom-prefix reuse, polyglot launcher,
+   missing-binary fail-open, .xerj-no-autoindex opt-out, authenticated loopback
+   node via admin.key).
 3. True multi-format `xerj autoindex` (Python, TypeScript, Markdown, JSONL, CSV,
-   and a real text-layer PDF) + `index_stale` live reanchoring.
-4. Full 25-tool MCP JSON-RPC suite (plus `xerj_facts_ask` if `--facts-model-dir`
-   is supplied), including `--embed-mode neural` semantic recall with zero
-   overlapping keywords when `--neural` is enabled.
-5. Optional latency & output-size benchmark (`--benchmark`) emitting JSON proof.
+   and text-layer PDF) + `index_stale` live reanchoring.
+4. Full 25-tool MCP JSON-RPC suite, local `judge` scorer, and loopback
+   `--embed-mode proxy` + `[rerank]` stage verification.
+5. Optional live audits:
+   - `--hub-online`: real `xerj hub sync` + `xerj hub pull 12-factor-agents` + MCP `xerj_hub_*`
+   - `--with-model [DIR]`: real XERJ Query-1 (`--facts-model-dir`, `/_facts`, `xerj_facts_ask`)
+   - `--postgres-url DSN`: real Postgres logical-replication CDC via `xerj_sources`
 """
 
 from __future__ import annotations
@@ -27,9 +28,11 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
@@ -99,6 +102,16 @@ def find_xerj_binary(explicit: str | None) -> str:
     raise FileNotFoundError("xerj binary not found on PATH or standard install locations")
 
 
+def default_model_dir() -> Path:
+    env_dir = (os.environ.get("XERJ_FACTS_MODEL_DIR") or os.environ.get("XERJ_MODEL_DIR") or "").strip()
+    if env_dir:
+        return Path(env_dir)
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        return Path(local_app) / "xerj" / "model"
+    return Path.home() / ".local" / "share" / "xerj" / "model"
+
+
 def wait_node_up(url: str, auth: str | None = None, timeout_s: float = 45.0) -> None:
     deadline = time.time() + timeout_s
     headers = {"Authorization": auth} if auth else {}
@@ -132,7 +145,7 @@ def http_json(
     if auth:
         headers["Authorization"] = auth
     req = urllib.request.Request(url.rstrip("/") + path, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=5.0) as resp:
+    with urllib.request.urlopen(req, timeout=15.0) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -314,6 +327,314 @@ def run_hook(
     return data, elapsed_ms
 
 
+def verify_proxy_and_rerank(xerj_bin: str, temp_root: Path, port: int) -> dict:
+    """Verify --embed-mode proxy and external [rerank] wire path via loopback stub."""
+    calls = {"embeddings": 0, "systemone": 0}
+
+    class StubHandler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            if self.path == "/v1/embeddings":
+                calls["embeddings"] += 1
+                inp = body.get("input", [])
+                if isinstance(inp, str):
+                    inp = [inp]
+                data = []
+                for idx, txt in enumerate(inp):
+                    low = str(txt).lower()
+                    vec = [0.95, 0.05, 0.0, 0.0] if "quorum" in low else [0.1, 0.9, 0.0, 0.0]
+                    data.append({"object": "embedding", "index": idx, "embedding": vec})
+                resp = {"object": "list", "data": data, "model": "stub-embed"}
+            elif self.path == "/v1/systemone":
+                calls["systemone"] += 1
+                answers = {}
+                for qid, qobj in (body.get("questions") or {}).items():
+                    doc_txt = str((qobj.get("instructions") or {}).get("document") or "").lower()
+                    score = 0.92 if "quorum" in doc_txt else 0.14
+                    answers[qid] = {"type": "noul", "noul": score}
+                resp = {"model": "stub-rerank-1.0", "answers": answers, "usage": {}}
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            raw = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    proxy_proc: subprocess.Popen | None = None
+    proxy_mcp: McpClient | None = None
+    with ThreadingHTTPServer(("127.0.0.1", 0), StubHandler) as stub:
+        threading.Thread(target=stub.serve_forever, daemon=True).start()
+        stub_port = stub.server_port
+        cfg_path = temp_root / "proxy-rerank.toml"
+        cfg_data = temp_root / "proxy-data"
+        cfg_data.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(
+            f'[embedding]\n'
+            f'default_endpoint = "http://127.0.0.1:{stub_port}/v1/embeddings"\n\n'
+            f'[rerank]\n'
+            f'enabled = true\n'
+            f'endpoint = "http://127.0.0.1:{stub_port}/v1/systemone"\n'
+            f'api_key = "verify-stub-key"\n',
+            encoding="utf-8",
+        )
+        proxy_url = f"http://127.0.0.1:{port}"
+        try:
+            proxy_proc = subprocess.Popen(
+                [
+                    xerj_bin,
+                    "--config",
+                    str(cfg_path),
+                    "--insecure",
+                    "--port",
+                    str(port),
+                    "--data-dir",
+                    str(cfg_data),
+                    "--embed-mode",
+                    "proxy",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            wait_node_up(proxy_url, timeout_s=25.0)
+            http_json(
+                proxy_url,
+                "/proxy-docs",
+                method="PUT",
+                body={"mappings": {"properties": {"body": {"type": "semantic_text"}}}},
+            )
+            http_json(
+                proxy_url,
+                "/proxy-docs/_doc/1",
+                method="PUT",
+                body={"body": "Quorum fencing epoch guarantees leader uniqueness."},
+            )
+            http_json(
+                proxy_url,
+                "/proxy-docs/_doc/2",
+                method="PUT",
+                body={"body": "Unrelated styling padding document for rerank comparison."},
+            )
+            http_json(proxy_url, "/proxy-docs/_refresh", method="POST", body={})
+
+            proxy_mcp = McpClient(xerj_bin, proxy_url)
+            _, sem_txt, _ = proxy_mcp.call(
+                "xerj_semantic_search",
+                {"index": "proxy-docs", "field": "body", "query": "quorum leader safety"},
+            )
+            sem_obj = json.loads(sem_txt)
+            assert sem_obj.get("_xerj", {}).get("embed_mode") == "proxy", sem_obj
+            assert sem_obj["hits"]["hits"][0]["_id"] == "1", sem_obj
+
+            _, rr_txt, _ = proxy_mcp.call(
+                "xerj_search",
+                {
+                    "index": "proxy-docs",
+                    "query": "quorum epoch",
+                    "size": 5,
+                    "rerank": {"query": "Which note explains quorum fencing?", "window": 5},
+                },
+            )
+            rr_obj = json.loads(rr_txt)
+            assert rr_obj.get("_rerank", {}).get("applied") is True, rr_obj
+            assert rr_obj["hits"]["hits"][0]["_id"] == "1", rr_obj
+            assert calls["embeddings"] >= 2 and calls["systemone"] >= 1, calls
+        finally:
+            if proxy_mcp is not None:
+                proxy_mcp.close()
+            if proxy_proc is not None and proxy_proc.poll() is None:
+                proxy_proc.terminate()
+                try:
+                    proxy_proc.wait(timeout=5)
+                except Exception:
+                    proxy_proc.kill()
+            stub.shutdown()
+    return {"proxy_embeddings_calls": calls["embeddings"], "rerank_systemone_calls": calls["systemone"]}
+
+
+def verify_query1_facts(xerj_bin: str, model_dir: Path, temp_root: Path, port: int) -> dict:
+    """Verify XERJ Query-1 (--facts-model-dir, /_facts, and 26th MCP tool xerj_facts_ask)."""
+    assert (model_dir / "bundle.json").is_file(), f"XERJ Query-1 bundle.json not found in {model_dir}"
+    q_data = temp_root / "query1-data"
+    q_data.mkdir(parents=True, exist_ok=True)
+    q_url = f"http://127.0.0.1:{port}"
+    q_proc: subprocess.Popen | None = None
+    q_mcp: McpClient | None = None
+    try:
+        q_proc = subprocess.Popen(
+            [
+                xerj_bin,
+                "--insecure",
+                "--port",
+                str(port),
+                "--data-dir",
+                str(q_data),
+                "--embed-mode",
+                "lexical",
+                "--facts-model-dir",
+                str(model_dir),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        wait_node_up(q_url, timeout_s=45.0)
+        deadline = time.time() + 45.0
+        facts_info = {}
+        while time.time() < deadline:
+            facts_info = http_json(q_url, "/_facts")
+            if (facts_info.get("model") or {}).get("state") == "loaded":
+                break
+            time.sleep(0.5)
+        assert (facts_info.get("model") or {}).get("state") == "loaded", f"/_facts model not loaded: {facts_info}"
+
+        http_json(
+            q_url,
+            "/_facts/verify-team/_bulk",
+            method="POST",
+            body={
+                "documents": [
+                    {"doc_id": "d0", "version": "v1", "text": "Record Ana Bel.\noffice -> Berlin"},
+                    {"doc_id": "d1", "version": "v1", "text": "Record Bo Chen.\noffice -> Berlin"},
+                    {"doc_id": "d2", "version": "v1", "text": "Record Di Eve.\noffice -> Munich"},
+                ],
+                "facts": [
+                    {
+                        "fact_id": "f0",
+                        "subject": "Ana Bel",
+                        "subject_id": "emp:0",
+                        "relation": "office",
+                        "kind": "text",
+                        "value": "Berlin",
+                        "doc_id": "d0",
+                        "version": "v1",
+                        "start": 26,
+                        "end": 32,
+                        "quote": "Berlin",
+                    },
+                    {
+                        "fact_id": "f1",
+                        "subject": "Bo Chen",
+                        "subject_id": "emp:1",
+                        "relation": "office",
+                        "kind": "text",
+                        "value": "Berlin",
+                        "doc_id": "d1",
+                        "version": "v1",
+                        "start": 26,
+                        "end": 32,
+                        "quote": "Berlin",
+                    },
+                    {
+                        "fact_id": "f2",
+                        "subject": "Di Eve",
+                        "subject_id": "emp:2",
+                        "relation": "office",
+                        "kind": "text",
+                        "value": "Munich",
+                        "doc_id": "d2",
+                        "version": "v1",
+                        "start": 25,
+                        "end": 31,
+                        "quote": "Munich",
+                    },
+                ],
+            },
+        )
+        q_mcp = McpClient(xerj_bin, q_url)
+        tools = [t["name"] for t in q_mcp.rpc("tools/list")["result"]["tools"]]
+        assert "xerj_facts_ask" in tools and len(tools) >= 26, f"Missing xerj_facts_ask in {tools}"
+        _, ask_txt, ask_ms = q_mcp.call(
+            "xerj_facts_ask",
+            {"namespace": "verify-team", "question": "How many people have office Berlin?"},
+        )
+        ask_obj = json.loads(ask_txt)
+        assert ask_obj.get("final_status") == "ANSWER" and str(ask_obj.get("final_answer")) == "2", ask_obj
+        return {
+            "tools_count": len(tools),
+            "model_state": facts_info["model"]["state"],
+            "ask_ms": round(ask_ms, 2),
+            "final_answer": ask_obj["final_answer"],
+        }
+    finally:
+        if q_mcp is not None:
+            q_mcp.close()
+        if q_proc is not None and q_proc.poll() is None:
+            q_proc.terminate()
+            try:
+                q_proc.wait(timeout=5)
+            except Exception:
+                q_proc.kill()
+
+
+def verify_postgres_cdc(mcp: McpClient, pg_url: str, pg_pw_env: str, pg_table: str) -> dict:
+    """Verify live Postgres CDC via MCP xerj_sources (connect -> status -> live insert -> search)."""
+    _, conn_txt, conn_ms = mcp.call(
+        "xerj_sources",
+        {
+            "action": "connect",
+            "name": "pgverify",
+            "url": pg_url,
+            "password_env": pg_pw_env,
+            "index_prefix": "pgcdc",
+            "tables": [pg_table],
+        },
+    )
+    deadline = time.time() + 30.0
+    st_txt = ""
+    while time.time() < deadline:
+        _, st_txt, _ = mcp.call("xerj_sources", {"action": "status", "name": "pgverify"})
+        if "streaming" in st_txt.lower() or "polling" in st_txt.lower():
+            break
+        time.sleep(0.5)
+    assert "streaming" in st_txt.lower() or "polling" in st_txt.lower(), f"Source did not reach streaming: {st_txt}"
+
+    # Search snapshotted seed row
+    _, snap_txt, _ = mcp.call("xerj_search", {"prefix": "pgcdc", "query": "seed_cdc_token"})
+    assert "seed_cdc_token" in snap_txt, f"Snapshot row missing in pgcdc: {snap_txt}"
+
+    # Insert a live row via psql if available and verify logical replication picks it up!
+    psql_bin = shutil.which("psql")
+    live_replicated = False
+    if psql_bin:
+        env = os.environ.copy()
+        if env.get(pg_pw_env):
+            env["PGPASSWORD"] = env[pg_pw_env]
+        subprocess.run(
+            [psql_bin, pg_url, "-c", f"INSERT INTO {pg_table} (item) VALUES ('live_cdc_token_99');"],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        rep_deadline = time.time() + 15.0
+        while time.time() < rep_deadline:
+            _, live_txt, _ = mcp.call("xerj_search", {"prefix": "pgcdc", "query": "live_cdc_token_99"})
+            if "live_cdc_token_99" in live_txt:
+                live_replicated = True
+                break
+            time.sleep(0.5)
+        assert live_replicated, "Inserted Postgres row did not replicate to pgcdc-* within 15s"
+
+    _, del_txt, _ = mcp.call(
+        "xerj_sources",
+        {"action": "delete", "name": "pgverify", "delete_indices": True},
+    )
+    return {
+        "connect_ms": round(conn_ms, 2),
+        "live_replicated": live_replicated,
+        "deleted": "pgverify" in del_txt or "deleted" in del_txt.lower(),
+    }
+
+
 def run_verification(args: argparse.Namespace) -> dict:
     repo_root = Path(__file__).resolve().parents[2]
     mirror_dir = repo_root / "plugins" / "antigravity" / "xerj"
@@ -352,7 +673,6 @@ def run_verification(args: argparse.Namespace) -> dict:
     print(f"==> Validating plugin contract at {plugin_dir}...")
     contract_summary = validate_plugin_contract(plugin_dir, xerj_bin, args.validate_installed)
     if args.validate_installed:
-        # Also verify repo root passes strict validation
         validate_plugin_contract(repo_root, xerj_bin, False)
     print(f" ok  Plugin contract passed ({contract_summary})")
 
@@ -370,7 +690,7 @@ def run_verification(args: argparse.Namespace) -> dict:
         (work_dir / "data").mkdir(parents=True, exist_ok=True)
         iso_home.mkdir(parents=True, exist_ok=True)
 
-        # Build true multi-format fixtures: Python, TypeScript, Markdown, JSONL, CSV, PDF
+        # Multi-format fixtures: Python, TypeScript, Markdown, JSONL, CSV, PDF
         py_file = work_dir / "src" / "rotator.py"
         py_file.write_text(
             'def rotate_wal_segment(segment_id: int) -> str:\n'
@@ -413,7 +733,7 @@ def run_verification(args: argparse.Namespace) -> dict:
             build_minimal_pdf("Antigravity Local Retention Policy 42 Days")
         )
 
-        # Build tiny local reference corpus git repo for xerj_code_search
+        # Tiny local reference corpus git repo for xerj_code_search
         ref_repo = temp_root / "ref-sample"
         ref_repo.mkdir(parents=True, exist_ok=True)
         (ref_repo / "LICENSE").write_text("MIT License\n", encoding="utf-8")
@@ -429,6 +749,13 @@ def run_verification(args: argparse.Namespace) -> dict:
         subprocess.run(["git", "add", "."], cwd=ref_repo, check=True)
         subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ref_repo, check=True)
 
+        iso_code_home = iso_home / ".xerj-code"
+        iso_env = os.environ.copy()
+        iso_env["HOME"] = str(iso_home)
+        iso_env["USERPROFILE"] = str(iso_home)
+        iso_env["XERJ_CODE_HOME"] = str(iso_code_home)
+        iso_env["XERJ_DISABLE_FEEDBACK"] = "true"
+
         print(f"==> Starting isolated XERJ node at {url} (--embed-mode {embed_mode})...")
         node_proc = subprocess.Popen(
             [
@@ -441,6 +768,7 @@ def run_verification(args: argparse.Namespace) -> dict:
                 "--embed-mode",
                 embed_mode,
             ],
+            env=iso_env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -448,15 +776,6 @@ def run_verification(args: argparse.Namespace) -> dict:
         wait_node_up(url, timeout_s=60.0 if args.neural else 30.0)
         print(f" ok  Node UP at {url}")
 
-        # Register & index local reference corpus and workspace into isolated HOME / XERJ_CODE_HOME
-        iso_code_home = iso_home / ".xerj-code"
-        iso_env = os.environ.copy()
-        iso_env["HOME"] = str(iso_home)
-        iso_env["USERPROFILE"] = str(iso_home)
-        iso_env["XERJ_CODE_HOME"] = str(iso_code_home)
-        iso_env["XERJ_DISABLE_FEEDBACK"] = "true"
-
-        # Autoindex multi-format workspace under custom prefix first to test custom-prefix reuse!
         custom_prefix = "custom-agy-ws"
         idx_res = subprocess.run(
             [xerj_bin, "autoindex", str(work_dir), "--prefix", custom_prefix, "--url", url, "--yes"],
@@ -476,7 +795,17 @@ def run_verification(args: argparse.Namespace) -> dict:
             assert cr.returncode == 0, f"{subcmd} failed:\n{cr.stdout}\n{cr.stderr}"
         print(" ok  Indexed local reference corpus 'sample-ref'")
 
-        # Create small dense_vector index for xerj_vector_search
+        if args.hub_online:
+            print("==> Pulling signed Corpus Hub pack '12-factor-agents'...")
+            for hub_cmd in [
+                [xerj_bin, "hub", "sync", "--url", url],
+                [xerj_bin, "hub", "pull", "12-factor-agents", "--url", url, "--quiet"],
+            ]:
+                hr = subprocess.run(hub_cmd, env=iso_env, capture_output=True, text=True, check=False)
+                assert hr.returncode == 0, f"{hub_cmd} failed:\n{hr.stdout}\n{hr.stderr}"
+            print(" ok  Signed Hub pack '12-factor-agents' pulled and verified")
+
+        # Dense vector index for xerj_vector_search
         http_json(
             url,
             "/vec-verify",
@@ -494,8 +823,7 @@ def run_verification(args: argparse.Namespace) -> dict:
         http_json(url, "/vec-verify/_doc/v2", method="PUT", body={"title": "beta-node", "vec": [0.0, 1.0, 0.0]})
         http_json(url, "/vec-verify/_refresh", method="POST", body={})
 
-        # MCP 25-tool verification
-        print("==> Exercising all 25 MCP tools over stdio JSON-RPC...")
+        print("==> Exercising all 25 MCP tools + local judge over stdio JSON-RPC...")
         mcp = McpClient(
             xerj_bin,
             url,
@@ -533,6 +861,15 @@ def run_verification(args: argparse.Namespace) -> dict:
         record("xerj_search", ms)
         assert "quorum-fencing" in srch_md
 
+        # Local lexical judge verification (zero external API keys)
+        _, srch_judge, ms = mcp.call(
+            "xerj_search",
+            {"prefix": custom_prefix, "query": "quorum-fencing epoch token", "judge": True},
+        )
+        record("xerj_search_judge", ms)
+        judge_obj = json.loads(srch_judge)
+        assert judge_obj.get("_judged", {}).get("scorer") == "lexical" or "_p_relevant" in srch_judge, srch_judge
+
         _, srch_pdf, ms = mcp.call("xerj_search", {"prefix": custom_prefix, "query": "Retention Policy 42 Days"})
         record("xerj_search_pdf", ms)
         assert "policy.pdf" in srch_pdf, f"PDF hit missing: {srch_pdf}"
@@ -548,7 +885,6 @@ def run_verification(args: argparse.Namespace) -> dict:
         record("xerj_search_csv", ms)
         assert "ap-southeast" in srch_csv, f"CSV hit missing: {srch_csv}"
 
-        # Semantic + Hybrid search
         sem_query = "token expiration renewal" if args.neural else "bearer credential rotation"
         _, sem_txt, ms = mcp.call(
             "xerj_semantic_search",
@@ -616,7 +952,6 @@ def run_verification(args: argparse.Namespace) -> dict:
         record("xerj_memory_recall", ms)
         assert "injectSteps" in mem_txt
 
-        # Second Brain: overview -> link -> ego -> unlink
         _, brain_ov, ms = mcp.call("xerj_brain_overview", {"brain": "workspace"})
         record("xerj_brain_overview", ms)
         assert '"exists":true' in brain_ov or '"exists": true' in brain_ov
@@ -647,12 +982,10 @@ def run_verification(args: argparse.Namespace) -> dict:
         record("xerj_brain_unlink", ms)
         assert "invalid_at" in unlink_txt or "retired" in unlink_txt or edge_id in unlink_txt
 
-        # Live DB sources list check (explicitly empty on autoindex-only node)
         _, src_txt, ms = mcp.call("xerj_sources", {"action": "list"})
         record("xerj_sources", ms)
         assert '"sources":[]' in src_txt or '"sources": []' in src_txt
 
-        # Reference coding corpus search
         _, code_txt, ms = mcp.call(
             "xerj_code_search",
             {"corpus": "sample-ref", "query": "drain_idle_connections"},
@@ -660,17 +993,35 @@ def run_verification(args: argparse.Namespace) -> dict:
         record("xerj_code_search", ms)
         assert "pool.rs" in code_txt
 
-        # Corpus Hub tools (offline-safe check: accept answer or documented sync/pull instruction)
-        for hub_tool, hub_args in [
-            ("xerj_hub_find", {"question": "http router"}),
-            ("xerj_hub_ask", {"question": "http router"}),
-            ("xerj_hub_def", {"slug": "tokio", "symbol": "spawn"}),
-        ]:
-            _, hub_txt, ms = mcp.call(hub_tool, hub_args, allow_error=True)
-            record(hub_tool, ms)
-            assert len(hub_txt.strip()) > 0
+        if args.hub_online:
+            _, hf_txt, ms = mcp.call("xerj_hub_find", {"question": "twelve factor agent prompts"})
+            record("xerj_hub_find", ms)
+            assert "12-factor-agents" in hf_txt, f"Hub find missed 12-factor-agents: {hf_txt}"
 
-        # Field report & corpus feedback dry-run (confirm=false)
+            _, ha_txt, ms = mcp.call(
+                "xerj_hub_ask",
+                {"corpus": "12-factor-agents", "question": "own your prompts"},
+            )
+            record("xerj_hub_ask", ms)
+            assert "12-factor-agents" in ha_txt and "Apache-2.0" in ha_txt, f"Hub ask unexpected: {ha_txt}"
+
+            _, hd_txt, ms = mcp.call(
+                "xerj_hub_def",
+                {"slug": "12-factor-agents", "symbol": "Factor"},
+                allow_error=True,
+            )
+            record("xerj_hub_def", ms)
+            assert len(hd_txt.strip()) > 0
+        else:
+            for hub_tool, hub_args in [
+                ("xerj_hub_find", {"question": "http router"}),
+                ("xerj_hub_ask", {"question": "http router"}),
+                ("xerj_hub_def", {"slug": "tokio", "symbol": "spawn"}),
+            ]:
+                _, hub_txt, ms = mcp.call(hub_tool, hub_args, allow_error=True)
+                record(hub_tool, ms)
+                assert len(hub_txt.strip()) > 0
+
         _, fr_txt, ms = mcp.call(
             "xerj_field_report",
             {
@@ -690,8 +1041,7 @@ def run_verification(args: argparse.Namespace) -> dict:
         record("xerj_corpus_feedback", ms)
         assert "sample-ref" in cf_txt or "feedback" in cf_txt.lower()
 
-        # Live index_stale reanchoring proof: shift rotator.py down 5 lines without re-indexing!
-        # Bump mtime +5s so sub-second runs on fast Linux runners always trigger staleness check.
+        # Live index_stale reanchoring proof (bump mtime +5s for sub-second Linux runners)
         py_file.write_text("\n\n\n\n\n" + py_file.read_text(encoding="utf-8"), encoding="utf-8")
         future_ts = time.time() + 5.0
         os.utime(py_file, (future_ts, future_ts))
@@ -708,12 +1058,11 @@ def run_verification(args: argparse.Namespace) -> dict:
         )
         assert reanchored, f"Expected reanchored=true on moved symbol: {stale_obj}"
 
-        # Test SessionStart custom-prefix reuse BEFORE removing custom_prefix
+        # SessionStart Hook Matrix (before deleting custom_prefix)
         print("==> Testing SessionStart hook state matrix & polyglot launcher...")
         hook_py = plugin_dir / "hooks" / "session_start.py"
         launcher = plugin_dir / "hooks" / "run_session_start.cmd"
 
-        # 1) Custom prefix reuse (MUST pick custom-agy-ws, NOT agy-workspace-*)
         hook_custom, ms_warm = run_hook(
             hook_py,
             {"workspacePaths": [str(work_dir)], "cwd": str(work_dir), "hookEventName": "SessionStart"},
@@ -723,7 +1072,6 @@ def run_verification(args: argparse.Namespace) -> dict:
         msg_custom = hook_custom["injectSteps"][0]["systemMessage"]["systemMessage"]
         assert custom_prefix in msg_custom, f"Expected custom prefix '{custom_prefix}' reused, got: {msg_custom}"
 
-        # 2) Polyglot launcher check
         hook_poly, ms_poly = run_hook(
             hook_py,
             {"workspacePaths": [str(work_dir)], "cwd": str(work_dir), "hookEventName": "SessionStart"},
@@ -733,16 +1081,19 @@ def run_verification(args: argparse.Namespace) -> dict:
         record("session_start_polyglot", ms_poly)
         assert custom_prefix in hook_poly["injectSteps"][0]["systemMessage"]["systemMessage"]
 
-        # Safe removal check: confirm=false refused, confirm=true deletes cleanly
         rem_err, _, _ = mcp.call("xerj_autoindex_remove", {"prefix": custom_prefix, "confirm": False}, allow_error=True)
         assert rem_err, "Expected confirm=false to be refused"
         _, rem_ok, ms = mcp.call("xerj_autoindex_remove", {"prefix": custom_prefix, "confirm": True})
         record("xerj_autoindex_remove", ms)
         assert '"deleted": true' in rem_ok or '"deleted":true' in rem_ok
 
-        print(" ok  All 25 MCP tools + stale reanchor + multi-format checks passed!")
+        # Postgres CDC check if DSN provided
+        pg_result = None
+        if args.postgres_url:
+            print(f"==> Testing live Postgres CDC via xerj_sources on {args.postgres_table}...")
+            pg_result = verify_postgres_cdc(mcp, args.postgres_url, args.postgres_password_env, args.postgres_table)
+            print(f" ok  Postgres CDC passed ({pg_result})")
 
-        # 3) Missing binary fail-open negative control
         hook_nobin, _ = run_hook(
             hook_py,
             {"workspacePaths": [str(work_dir)], "cwd": str(work_dir), "hookEventName": "SessionStart"},
@@ -750,7 +1101,6 @@ def run_verification(args: argparse.Namespace) -> dict:
         )
         assert "not found" in hook_nobin["injectSteps"][0]["systemMessage"]["systemMessage"]
 
-        # 4) .xerj-no-autoindex opt-out safety gate
         opt_out_ws = temp_root / "opt-out-ws"
         opt_out_ws.mkdir()
         (opt_out_ws / ".xerj-no-autoindex").write_text("", encoding="utf-8")
@@ -762,7 +1112,6 @@ def run_verification(args: argparse.Namespace) -> dict:
         )
         assert "background auto-indexing started" not in hook_optout["injectSteps"][0]["systemMessage"]["systemMessage"]
 
-        # 5) Authenticated loopback node (admin.key without --insecure)
         auth_port = pick_free_port(port + 10)
         auth_url = f"http://127.0.0.1:{auth_port}"
         auth_data = temp_root / "auth-data"
@@ -803,17 +1152,32 @@ def run_verification(args: argparse.Namespace) -> dict:
         )
         msg_auth = hook_auth["injectSteps"][0]["systemMessage"]["systemMessage"]
         assert "auth-custom" in msg_auth, f"Authenticated admin.key prefix check failed: {msg_auth}"
-        print(" ok  SessionStart hook matrix (custom prefix, polyglot, fail-open, opt-out, admin.key auth) passed!")
 
-        # Benchmark / savings summary
+        # Proxy embeddings + external rerank wire verification
+        print("==> Testing --embed-mode proxy + [rerank] wire stage (loopback stub)...")
+        proxy_result = verify_proxy_and_rerank(xerj_bin, temp_root, pick_free_port(port + 20))
+        print(f" ok  Proxy embeddings + rerank passed ({proxy_result})")
+
+        # Optional XERJ Query-1 verification
+        query1_result = None
+        if args.with_model is not None:
+            model_dir = Path(args.with_model) if args.with_model else default_model_dir()
+            print(f"==> Testing XERJ Query-1 (/_facts + xerj_facts_ask) with model at {model_dir}...")
+            query1_result = verify_query1_facts(xerj_bin, model_dir, temp_root, pick_free_port(port + 30))
+            print(f" ok  XERJ Query-1 passed ({query1_result})")
+
         total_raw_bytes = sum(p.stat().st_size for p in work_dir.rglob("*") if p.is_file())
         def_bytes = len(def_txt.encode("utf-8"))
         summary = {
             "xerj_version": subprocess.check_output([xerj_bin, "--version"], text=True).strip(),
             "embed_mode": embed_mode,
-            "tools_available": len(tool_list),
-            "tools_verified": 25,
+            "tools_available": query1_result["tools_count"] if query1_result else len(tool_list),
+            "tools_verified": 26 if query1_result else 25,
             "contract": contract_summary,
+            "hub_online": bool(args.hub_online),
+            "proxy_and_rerank": proxy_result,
+            "query1_facts": query1_result,
+            "postgres_cdc": pg_result,
             "latencies_ms": {
                 k: {
                     "min": min(v),
@@ -853,6 +1217,11 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=9299, help="Preferred test node port")
     parser.add_argument("--validate-installed", action="store_true", help="Validate ~/.gemini/config/plugins/xerj")
     parser.add_argument("--neural", action="store_true", help="Test with --embed-mode neural (BERT all-MiniLM-L6-v2)")
+    parser.add_argument("--hub-online", action="store_true", help="Pull 12-factor-agents from Hub and test xerj_hub_*")
+    parser.add_argument("--with-model", nargs="?", const="", default=None, help="Verify XERJ Query-1 with model dir")
+    parser.add_argument("--postgres-url", default="", help="Postgres DSN for live CDC xerj_sources verification")
+    parser.add_argument("--postgres-password-env", default="PGVERIFY_PW", help="Env var holding Postgres password")
+    parser.add_argument("--postgres-table", default="public.orders", help="Table for live Postgres CDC test")
     parser.add_argument("--benchmark", action="store_true", help="Print latency and payload-reduction benchmark JSON")
     parser.add_argument("--json-out", help="Write JSON verification receipt to path")
     args = parser.parse_args()

@@ -52,12 +52,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Static syntax & manifest checks (Linux)
-        if: runner.os == 'Linux'
+      - name: Static syntax & manifest checks (POSIX)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           python3 -m py_compile hooks/session_start.py plugins/antigravity/xerj/hooks/session_start.py tests/antigravity/verify_e2e.py
@@ -70,8 +70,8 @@ jobs:
           python -m py_compile hooks/session_start.py plugins/antigravity/xerj/hooks/session_start.py tests/antigravity/verify_e2e.py
           python -c "import json; [json.load(open(f, encoding='utf-8')) for f in ['plugin.json','hooks.json','mcp_config.json','plugins/antigravity/xerj/plugin.json','plugins/antigravity/xerj/hooks.json','plugins/antigravity/xerj/mcp_config.json']]"
 
-      - name: Install official XERJ release binary (Linux)
-        if: runner.os == 'Linux'
+      - name: Install official XERJ release binary (Linux & macOS)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           curl -fsSL https://xerj.org/get | sh
@@ -84,18 +84,18 @@ jobs:
           irm https://xerj.org/get.ps1 | iex
           "$env:LOCALAPPDATA\Programs\xerj" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Run Antigravity E2E verification suite (Linux)
-        if: runner.os == 'Linux'
+      - name: Run Antigravity E2E verification suite (Linux & macOS)
+        if: runner.os != 'Windows'
         shell: bash
-        run: bash ./scripts/verify-antigravity.sh --benchmark
+        run: bash ./scripts/verify-antigravity.sh --hub-online --benchmark
 
       - name: Run Antigravity E2E verification suite (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: powershell -ExecutionPolicy Bypass -File .\scripts\verify-antigravity.ps1 -Benchmark
+        run: powershell -ExecutionPolicy Bypass -File .\scripts\verify-antigravity.ps1 -HubOnline -Benchmark
 
-  rust-init-tests:
-    name: Rust xerj init Antigravity tests
+  rust-init-and-fork-e2e:
+    name: Rust xerj init & Fork Binary E2E
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -107,8 +107,60 @@ jobs:
         with:
           workspaces: engine
 
-      - name: Test xerj-autoindex init module
+      - name: Unit tests for xerj-autoindex init module
         working-directory: engine
         run: |
           cargo test --locked -p xerj-autoindex init::
 
+      - name: Build fork xerj binary & test xerj init --platform antigravity
+        run: |
+          cargo build --manifest-path engine/Cargo.toml --locked -p xerj-server --bin xerj
+          FORK_BIN="$(pwd)/engine/target/debug/xerj"
+          TMP_WS="$(mktemp -d)"
+          trap 'rm -rf "$TMP_WS"' EXIT
+          (cd "$TMP_WS" && "$FORK_BIN" init --platform antigravity --dry-run)
+          test ! -e "$TMP_WS/.agents/mcp_config.json"
+          (cd "$TMP_WS" && "$FORK_BIN" init --platform antigravity)
+          test -f "$TMP_WS/.agents/mcp_config.json"
+          test -f "$TMP_WS/.agents/skills/xerj/SKILL.md"
+          test -f "$TMP_WS/AGENTS.md"
+          SECOND_OUT="$(cd "$TMP_WS" && "$FORK_BIN" init)"
+          echo "$SECOND_OUT" | grep -q "kept"
+          bash ./scripts/verify-antigravity.sh --binary "$FORK_BIN" --benchmark
+
+  postgres-cdc-e2e:
+    name: Live Postgres CDC (xerj_sources) E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Start PostgreSQL with wal_level=logical and seed table
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql postgresql-client
+          PG_CONF="$(ls /etc/postgresql/*/main/postgresql.conf | head -n 1)"
+          PG_HBA="$(ls /etc/postgresql/*/main/pg_hba.conf | head -n 1)"
+          echo "wal_level = logical" | sudo tee -a "$PG_CONF"
+          echo "max_replication_slots = 4" | sudo tee -a "$PG_CONF"
+          echo "max_wal_senders = 4" | sudo tee -a "$PG_CONF"
+          echo "host all all 127.0.0.1/32 scram-sha-256" | sudo tee -a "$PG_HBA"
+          sudo systemctl restart postgresql
+          sudo -u postgres psql -c "CREATE ROLE xerjcdc WITH LOGIN SUPERUSER REPLICATION PASSWORD 'xerj_cdc_pw';"
+          sudo -u postgres psql -c "CREATE DATABASE xerjcdc OWNER xerjcdc;"
+          PGPASSWORD=xerj_cdc_pw psql "postgres://xerjcdc@127.0.0.1:5432/xerjcdc" -c "CREATE TABLE public.orders (id SERIAL PRIMARY KEY, item TEXT NOT NULL); INSERT INTO public.orders (item) VALUES ('seed_cdc_token');"
+
+      - name: Install official XERJ release binary
+        run: |
+          curl -fsSL https://xerj.org/get | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run E2E verification with live Postgres CDC
+        env:
+          PGVERIFY_PW: xerj_cdc_pw
+        run: |
+          bash ./scripts/verify-antigravity.sh \
+            --postgres-url "postgres://xerjcdc@127.0.0.1:5432/xerjcdc" \
+            --postgres-password-env PGVERIFY_PW \
+            --postgres-table public.orders \
+            --benchmark

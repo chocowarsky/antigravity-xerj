@@ -1,18 +1,18 @@
 <#
 .SYNOPSIS
   End-to-end verification wrapper for the native XERJ Antigravity integration.
-
-.DESCRIPTION
-  Delegates full multi-format autoindex, 25-tool MCP matrix, SessionStart hook
-  state matrix (custom prefix reuse, polyglot launcher, fail-open, admin.key auth),
-  stale reanchoring, and optional neural + benchmark checks to
-  tests/antigravity/verify_e2e.py.
 #>
 [CmdletBinding()]
 param(
   [int]$Port = 9299,
   [switch]$ValidateInstalled,
   [switch]$Neural,
+  [switch]$HubOnline,
+  [switch]$WithModel,
+  [string]$ModelDir = "",
+  [string]$PostgresUrl = "",
+  [string]$PostgresPasswordEnv = "PGVERIFY_PW",
+  [string]$PostgresTable = "public.orders",
   [switch]$Benchmark,
   [string]$JsonOut = ""
 )
@@ -45,6 +45,14 @@ $XerjBin = if ($XerjCmd) {
 $argsList = @($VerifyPy, "--binary", $XerjBin, "--port", "$Port")
 if ($ValidateInstalled) { $argsList += "--validate-installed" }
 if ($Neural) { $argsList += "--neural" }
+if ($HubOnline) { $argsList += "--hub-online" }
+if ($WithModel) {
+  $argsList += "--with-model"
+  if ($ModelDir) { $argsList += $ModelDir }
+}
+if ($PostgresUrl) {
+  $argsList += @("--postgres-url", $PostgresUrl, "--postgres-password-env", $PostgresPasswordEnv, "--postgres-table", $PostgresTable)
+}
 if ($Benchmark) { $argsList += "--benchmark" }
 if ($JsonOut) { $argsList += @("--json-out", $JsonOut) }
 

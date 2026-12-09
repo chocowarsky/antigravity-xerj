@@ -55,8 +55,8 @@ function Find-XerjBinary {
 
 $XerjBin = Find-XerjBinary
 $needModelDownload = $WithModel -and -not (Test-Path (Join-Path $ModelDir "bundle.json"))
-if (-not $XerjBin -or $needModelDownload) {
-  if (-not $XerjBin -and $SkipBinaryInstall) {
+if (-not $XerjBin) {
+  if ($SkipBinaryInstall) {
     throw "xerj.exe not found and -SkipBinaryInstall was specified."
   }
   Write-Step "Installing xerj.exe via https://xerj.org/get.ps1..."
@@ -73,6 +73,41 @@ if (-not $XerjBin -or $needModelDownload) {
 
 $version = (& $XerjBin --version 2>&1) | Select-Object -First 1
 Write-Okay "Found $XerjBin ($version)"
+
+if ($WithModel -and -not (Test-Path (Join-Path $ModelDir "bundle.json"))) {
+  $tagMatch = [regex]::Match($version, 'v\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?')
+  $tag = if ($tagMatch.Success) {
+    $tagMatch.Value
+  } else {
+    (Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/xerj-org/xerj/releases/latest").tag_name
+  }
+  $modelAsset = "xerj-model-bundle-v1-$tag.tar.gz"
+  $baseUrl = "https://github.com/xerj-org/xerj/releases/download/$tag"
+  $tmpModel = Join-Path ([IO.Path]::GetTempPath()) ("xerj-model-" + [IO.Path]::GetRandomFileName())
+  New-Item -ItemType Directory -Force -Path $tmpModel | Out-Null
+  try {
+    Write-Step "Downloading XERJ Query-1 model bundle $modelAsset (~400 MB)..."
+    Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/$modelAsset" -OutFile (Join-Path $tmpModel $modelAsset)
+    Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/$modelAsset.sha256" -OutFile (Join-Path $tmpModel "$modelAsset.sha256")
+    $want = ((Get-Content (Join-Path $tmpModel "$modelAsset.sha256") -Raw) -split '\s+')[0].ToLower()
+    $got = (Get-FileHash -Algorithm SHA256 (Join-Path $tmpModel $modelAsset)).Hash.ToLower()
+    if ($got -ne $want) {
+      throw "Model bundle SHA-256 mismatch (expected $want, got $got)"
+    }
+    Write-Okay "Model bundle SHA-256 verified"
+    $tarExe = Get-Command tar.exe -ErrorAction SilentlyContinue
+    if (-not $tarExe) {
+      throw "tar.exe not found (built into Windows 10 1803+); cannot extract $modelAsset"
+    }
+    New-Item -ItemType Directory -Force -Path $ModelDir | Out-Null
+    & $tarExe.Source -xzf (Join-Path $tmpModel $modelAsset) -C $ModelDir --strip-components=1
+    if ($LASTEXITCODE -ne 0) {
+      throw "tar.exe failed to extract $modelAsset into $ModelDir"
+    }
+  } finally {
+    Remove-Item -Recurse -Force -Path $tmpModel -ErrorAction SilentlyContinue
+  }
+}
 
 $UseFactsModel = $false
 if ($WithModel) {
