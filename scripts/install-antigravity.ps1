@@ -59,15 +59,19 @@ $PluginParent = Split-Path -Parent $PluginDest
 New-Item -ItemType Directory -Force -Path $PluginParent | Out-Null
 
 if (Test-Path $PluginDest) {
-  if ($Force -or (Test-Path (Join-Path $PluginDest "plugin.json"))) {
-    Remove-Item -Recurse -Force -Path $PluginDest
-  } else {
+  if (-not ($Force -or (Test-Path (Join-Path $PluginDest "plugin.json")))) {
     throw "Destination $PluginDest already exists; pass -Force to overwrite."
   }
+} else {
+  New-Item -ItemType Directory -Force -Path $PluginDest | Out-Null
 }
 
 Write-Step "Installing native Antigravity plugin to $PluginDest..."
-Copy-Item -Recurse -Force -Path $PluginSrc -Destination $PluginDest
+# Copy contents in-place so an active Antigravity Language Server directory
+# handle on Windows does not block re-installs.
+Get-ChildItem -Path $PluginSrc -Force | ForEach-Object {
+  Copy-Item -Recurse -Force -Path $_.FullName -Destination $PluginDest
+}
 
 # Write absolute xerj binary path into the installed mcp_config.json so GUI
 # Antigravity launches find xerj.exe even without inheriting shell PATH.

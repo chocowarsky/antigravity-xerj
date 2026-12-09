@@ -56,3 +56,10 @@ xerj --insecure --data-dir ~/xerj-data
 ```bash
 agy plugin validate --strict ~/.gemini/config/plugins/xerj
 ```
+
+Run the end-to-end self-test (validates the plugin, starts an isolated temporary
+node on port `9299`, autoindexes sample files, exercises MCP tools, and cleans up):
+
+```powershell
+pwsh ./scripts/verify-antigravity.ps1 -ValidateInstalled
+```
