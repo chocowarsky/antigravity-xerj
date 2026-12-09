@@ -220,6 +220,11 @@ scripts/seo/evidence/
 !plugins/*/skills/**/*.md
 !plugins/*/commands/*.md
 
+# Re-include: native Antigravity plugin markdown (README, always-on rules, skills).
+!plugins/antigravity/*/README.md
+!plugins/antigravity/*/rules/*.md
+!plugins/antigravity/*/skills/**/*.md
+
 # Advisory hook documentation and reproducible verification (#2642).
 !tools/search-hints/*.md
 
