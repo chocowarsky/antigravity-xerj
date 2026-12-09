@@ -4,8 +4,8 @@
 1. Ensures the local XERJ daemon (default http://127.0.0.1:9200) is running;
    starts it detached in the background if unreachable.
 2. Detects the active workspace directory, checks whether it is already indexed
-   in autoindex-catalog, and triggers a safe, bounded background `xerj autoindex`
-   if not yet indexed.
+   in autoindex-catalog (including custom user-chosen prefixes), and triggers
+   a safe, bounded background `xerj autoindex` if not yet indexed.
 3. Emits a SessionStart `injectSteps` systemMessage giving the agent the active
    XERJ endpoint, workspace prefix, and Search-First routing reminder.
 
@@ -48,6 +48,14 @@ SKIP_DIRS = {
 DEBOUNCE_SECONDS = 600
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
 def find_xerj_binary() -> str | None:
     found = shutil.which("xerj")
     if found:
@@ -71,11 +79,52 @@ def is_loopback_url(url: str) -> bool:
         return False
 
 
-def probe_node(url: str, timeout: float = 0.35) -> bool:
+def resolve_auth_header(url: str, data_dir: Path) -> str | None:
+    auth = (os.environ.get("XERJ_AUTH") or "").strip()
+    if auth:
+        return auth
+    api_key = (os.environ.get("XERJ_API_KEY") or "").strip()
+    if api_key:
+        return f"ApiKey {api_key}"
+    if is_loopback_url(url):
+        admin_key = data_dir / "admin.key"
+        try:
+            if admin_key.is_file():
+                key = admin_key.read_text(encoding="utf-8", errors="ignore").strip()
+                if key:
+                    return f"ApiKey {key}"
+        except OSError:
+            pass
+    return None
+
+
+def http_request(
+    url: str,
+    path: str,
+    method: str = "GET",
+    body: bytes | None = None,
+    auth: str | None = None,
+    timeout: float = 0.4,
+) -> tuple[int, bytes]:
+    headers: dict[str, str] = {}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    if auth and is_loopback_url(url):
+        headers["Authorization"] = auth
+    req = urllib.request.Request(
+        url.rstrip("/") + path,
+        data=body,
+        headers=headers,
+        method=method,
+    )
+    with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as resp:
+        return resp.status, resp.read()
+
+
+def probe_node(url: str, auth: str | None = None, timeout: float = 0.35) -> bool:
     try:
-        req = urllib.request.Request(url.rstrip("/") + "/", method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return 200 <= resp.status < 500
+        status, _ = http_request(url, "/", method="GET", auth=auth, timeout=timeout)
+        return 200 <= status < 500
     except Exception:
         return False
 
@@ -101,31 +150,41 @@ def spawn_detached(cmd: list[str], extra_env: dict[str, str] | None = None) -> N
     subprocess.Popen(cmd, **kwargs)
 
 
-def ensure_node_running(xerj_bin: str, url: str, data_dir: Path, embed_mode: str) -> str:
-    if probe_node(url):
+def ensure_node_running(
+    xerj_bin: str,
+    url: str,
+    data_dir: Path,
+    embed_mode: str,
+    auth: str | None = None,
+) -> str:
+    if probe_node(url, auth=auth):
         return "running"
     if not is_loopback_url(url):
         return "unreachable_remote"
     data_dir.mkdir(parents=True, exist_ok=True)
     parsed = urllib.parse.urlparse(url)
     port = str(parsed.port or 9200)
-    cmd = [
-        xerj_bin,
-        "--detach",
-        "--insecure",
+    secure_mode = (os.environ.get("XERJ_SECURE") or "").strip().lower() in {"1", "true", "yes"}
+    cmd = [xerj_bin, "--detach"]
+    if not secure_mode:
+        cmd.append("--insecure")
+    cmd.extend([
         "--port",
         port,
         "--data-dir",
         str(data_dir),
         "--embed-mode",
         embed_mode,
-    ]
+    ])
+    facts_dir = (os.environ.get("XERJ_FACTS_MODEL_DIR") or "").strip()
+    if facts_dir and Path(facts_dir).is_dir():
+        cmd.extend(["--facts-model-dir", facts_dir])
     try:
         spawn_detached(cmd)
         # Brief poll so a fast warm node registers as running immediately.
         for _ in range(4):
             time.sleep(0.15)
-            if probe_node(url, timeout=0.2):
+            if probe_node(url, auth=auth, timeout=0.2):
                 return "started"
         return "starting"
     except Exception:
@@ -174,59 +233,60 @@ def workspace_slug(ws: Path) -> tuple[str, str]:
     return f"agy-{raw_name[:28]}-{digest}", digest
 
 
-def find_existing_prefix(url: str, ws: Path) -> str | None:
+def normalize_root_path(raw: str) -> str:
+    cleaned = re.sub(r"^\\\\\?\\", "", str(raw or "")).strip()
+    if not cleaned:
+        return ""
+    cleaned = cleaned.rstrip("\\/")
+    if os.name == "nt":
+        cleaned = cleaned.lower()
+    return cleaned
+
+
+def prefix_has_indices(url: str, prefix: str, auth: str | None = None) -> bool:
+    try:
+        _, raw = http_request(
+            url,
+            f"/_cat/indices/{urllib.parse.quote(prefix, safe='')}-*?format=json",
+            method="GET",
+            auth=auth,
+            timeout=0.35,
+        )
+        rows = json.loads(raw.decode("utf-8"))
+        return isinstance(rows, list) and len(rows) > 0
+    except Exception:
+        return False
+
+
+def find_existing_prefix(url: str, ws: Path, auth: str | None = None) -> str | None:
+    ws_norm = normalize_root_path(str(ws))
+    if not ws_norm:
+        return None
     try:
         body = json.dumps({
-            "size": 50,
-            "query": {"term": {"doc_kind": "dataset"}},
-            "_source": ["index_name", "root", "prefix"],
-        }).encode("utf-8")
-        req = urllib.request.Request(
-            url.rstrip("/") + "/autoindex-catalog/_search",
-            data=body,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=0.4) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        ws_norm = str(ws).lower().rstrip("\\/")
-        for hit in data.get("hits", {}).get("hits", []):
-            src = hit.get("_source", {})
-            root = str(src.get("root") or "").lstrip("\\\\?\\").lower().rstrip("\\/")
-            if root == ws_norm and src.get("prefix"):
-                return str(src["prefix"])
-        # Fallback: check run docs which store root
-        body_runs = json.dumps({
-            "size": 50,
+            "size": 200,
             "query": {"term": {"doc_kind": "run"}},
-            "_source": ["root", "id"],
+            "sort": [{"indexed_at": {"order": "desc", "unmapped_type": "keyword"}}],
+            "_source": ["root", "prefix", "indexed_at"],
         }).encode("utf-8")
-        req2 = urllib.request.Request(
-            url.rstrip("/") + "/autoindex-catalog/_search",
-            data=body_runs,
-            headers={"Content-Type": "application/json"},
+        _, raw = http_request(
+            url,
+            "/autoindex-catalog/_search",
             method="POST",
+            body=body,
+            auth=auth,
+            timeout=0.45,
         )
-        with urllib.request.urlopen(req2, timeout=0.4) as resp2:
-            runs = json.loads(resp2.read().decode("utf-8"))
+        runs = json.loads(raw.decode("utf-8"))
         for hit in runs.get("hits", {}).get("hits", []):
             src = hit.get("_source", {})
-            root = str(src.get("root") or "").lstrip("\\\\?\\").lower().rstrip("\\/")
-            if root == ws_norm:
-                return None  # indexed, prefix checked by deterministic slug
+            root = normalize_root_path(str(src.get("root") or ""))
+            prefix = str(src.get("prefix") or "").strip()
+            if root == ws_norm and prefix and prefix_has_indices(url, prefix, auth=auth):
+                return prefix
     except Exception:
         pass
     return None
-
-
-def prefix_has_indices(url: str, prefix: str) -> bool:
-    try:
-        req = urllib.request.Request(url.rstrip("/") + f"/_cat/indices/{prefix}-*?format=json", method="GET")
-        with urllib.request.urlopen(req, timeout=0.35) as resp:
-            rows = json.loads(resp.read().decode("utf-8"))
-            return isinstance(rows, list) and len(rows) > 0
-    except Exception:
-        return False
 
 
 def within_autoindex_bounds(ws: Path) -> tuple[bool, int, int]:
@@ -263,30 +323,97 @@ def should_debounce(data_dir: Path, key: str) -> bool:
     return False
 
 
-def bg_index_worker(xerj_bin: str, ws: str, prefix: str, url: str) -> int:
+def read_last_bg_status(data_dir: Path, digest: str) -> dict | None:
+    status_file = data_dir / ".agy-hook-locks" / f"{digest}.status.json"
+    try:
+        if status_file.is_file():
+            return json.loads(status_file.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return None
+
+
+def write_last_bg_status(data_dir: Path, digest: str, status_obj: dict) -> None:
+    try:
+        lock_dir = data_dir / ".agy-hook-locks"
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        (lock_dir / f"{digest}.status.json").write_text(
+            json.dumps(status_obj), encoding="utf-8"
+        )
+    except Exception:
+        pass
+
+
+def bg_index_worker(
+    xerj_bin: str,
+    ws: str,
+    prefix: str,
+    url: str,
+    data_dir_str: str,
+    digest: str,
+) -> int:
+    data_dir = Path(data_dir_str)
+    auth = resolve_auth_header(url, data_dir)
     for _ in range(60):
-        if probe_node(url, timeout=0.5):
+        if probe_node(url, auth=auth, timeout=0.5):
             break
         time.sleep(0.5)
     else:
+        write_last_bg_status(data_dir, digest, {
+            "prefix": prefix,
+            "returncode": -1,
+            "error": "node_unreachable",
+            "at": time.time(),
+        })
         return 1
+
+    log_dir = data_dir / ".agy-hook-locks"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = log_dir / f"{digest}.log"
+    env = {**os.environ, "XERJ_DISABLE_FEEDBACK": "true"}
+    if auth and not env.get("XERJ_AUTH") and not env.get("XERJ_API_KEY"):
+        env["XERJ_AUTH"] = auth
     try:
-        subprocess.run(
+        proc = subprocess.run(
             [xerj_bin, "autoindex", ws, "--prefix", prefix, "--url", url, "--yes"],
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env={**os.environ, "XERJ_DISABLE_FEEDBACK": "true"},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
             check=False,
         )
-    except Exception:
+        out = (proc.stdout or "")[-8192:]
+        log_file.write_text(out, encoding="utf-8")
+        write_last_bg_status(data_dir, digest, {
+            "prefix": prefix,
+            "returncode": proc.returncode,
+            "log": str(log_file),
+            "at": time.time(),
+        })
+        return proc.returncode
+    except Exception as exc:
+        write_last_bg_status(data_dir, digest, {
+            "prefix": prefix,
+            "returncode": -2,
+            "error": str(exc),
+            "at": time.time(),
+        })
         return 1
-    return 0
 
 
 def main() -> int:
-    if len(sys.argv) == 6 and sys.argv[1] == "--bg-index":
-        return bg_index_worker(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
+    if len(sys.argv) == 8 and sys.argv[1] == "--bg-index":
+        return bg_index_worker(
+            sys.argv[2],
+            sys.argv[3],
+            sys.argv[4],
+            sys.argv[5],
+            sys.argv[6],
+            sys.argv[7],
+        )
 
     try:
         raw = sys.stdin.read()
@@ -299,7 +426,11 @@ def main() -> int:
         print(json.dumps({
             "injectSteps": [{
                 "systemMessage": {
-                    "systemMessage": "XERJ plugin is enabled, but the `xerj` binary was not found on PATH. Run `scripts/install-antigravity.ps1` (Windows) or `scripts/install-antigravity.sh` (macOS/Linux) to install it."
+                    "systemMessage": (
+                        "XERJ plugin is enabled, but the `xerj` binary was not found on PATH or standard install paths. "
+                        "Install XERJ from https://xerj.org/docs/install (`irm https://xerj.org/get.ps1 | iex` on Windows "
+                        "or `curl -fsSL https://xerj.org/get | sh` on macOS/Linux) and restart Antigravity."
+                    )
                 }
             }]
         }))
@@ -308,44 +439,42 @@ def main() -> int:
     url = os.environ.get("XERJ_URL") or "http://127.0.0.1:9200"
     data_dir = Path(os.environ.get("XERJ_DATA_DIR") or (Path.home() / "xerj-data")).expanduser()
     embed_mode = os.environ.get("XERJ_EMBED_MODE") or "neural"
+    auth = resolve_auth_header(url, data_dir)
 
-    node_state = ensure_node_running(xerj_bin, url, data_dir, embed_mode)
+    node_state = ensure_node_running(xerj_bin, url, data_dir, embed_mode, auth=auth)
+    if node_state in {"running", "started"} and auth is None:
+        auth = resolve_auth_header(url, data_dir)
 
     ws = pick_workspace(payload)
-    prefix_note = "default prefix `ax` (check `xerj_sources` / `xerj_map`)"
+    prefix_note = "default prefix `ax` (check `xerj_map` / `xerj_status`)"
     if ws and is_safe_workspace(ws):
         slug, digest = workspace_slug(ws)
-        existing = find_existing_prefix(url, ws) if node_state in {"running", "started"} else None
+        existing = find_existing_prefix(url, ws, auth=auth) if node_state in {"running", "started"} else None
         active_prefix = existing or slug
-        indexed = prefix_has_indices(url, active_prefix) if node_state in {"running", "started"} else False
+        indexed = prefix_has_indices(url, active_prefix, auth=auth) if node_state in {"running", "started"} else False
         if indexed:
             prefix_note = f"workspace `{ws.name}` is indexed under prefix `{active_prefix}`"
         else:
+            last_status = read_last_bg_status(data_dir, digest)
             ok_size, fcount, _ = within_autoindex_bounds(ws)
-            if ok_size and fcount > 0 and not should_debounce(data_dir, digest):
+            if last_status and last_status.get("returncode") == 4 and should_debounce(data_dir, digest):
+                prefix_note = (
+                    f"previous background auto-index for `{ws.name}` hit disk budget (exit 4); "
+                    f"call `xerj_index_budget` on `{ws}` with prefix `{active_prefix}`"
+                )
+            elif ok_size and fcount > 0 and not should_debounce(data_dir, digest):
                 try:
-                    if node_state in {"running", "started"}:
-                        spawn_detached([
-                            xerj_bin,
-                            "autoindex",
-                            str(ws),
-                            "--prefix",
-                            active_prefix,
-                            "--url",
-                            url,
-                            "--yes",
-                        ])
-                    else:
-                        # Node is still loading (e.g. neural BERT model): wait in background before indexing.
-                        spawn_detached([
-                            sys.executable,
-                            str(Path(__file__).resolve()),
-                            "--bg-index",
-                            xerj_bin,
-                            str(ws),
-                            active_prefix,
-                            url,
-                        ])
+                    spawn_detached([
+                        sys.executable,
+                        str(Path(__file__).resolve()),
+                        "--bg-index",
+                        xerj_bin,
+                        str(ws),
+                        active_prefix,
+                        url,
+                        str(data_dir),
+                        digest,
+                    ])
                     prefix_note = (
                         f"background auto-indexing started for `{ws.name}` under prefix `{active_prefix}` "
                         f"({fcount} files)"

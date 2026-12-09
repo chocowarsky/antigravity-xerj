@@ -9,8 +9,10 @@
      python.exe paths into the installed mcp_config.json and hooks.json.
   3. Validates the installed plugin with `agy plugin validate --strict`.
   4. Unless -NoAutoStart:
-     - Registers Windows Scheduled Task `xerj-node` at user logon.
+     - Registers Windows Scheduled Task `xerj-node` at user logon (falling back
+       to Startup\xerj-node.vbs if Task Scheduler rejects non-elevated creation).
      - Starts the detached loopback node with `--embed-mode neural` (default).
+     - Wires `--facts-model-dir` when `-WithModel` is requested.
      - Runs `xerj autoindex --skills` so Antigravity skills are searchable.
 #>
 [CmdletBinding()]
@@ -19,10 +21,12 @@ param(
   [string]$DataDir = (Join-Path $HOME "xerj-data"),
   [ValidateSet("neural", "lexical")]
   [string]$EmbedMode = "neural",
+  [string]$ModelDir = (Join-Path $env:LOCALAPPDATA "xerj\model"),
   [switch]$SkipBinaryInstall,
   [switch]$NoAutoStart,
   [switch]$SkipSkillsIndex,
   [switch]$WithModel,
+  [switch]$Secure,
   [switch]$Force
 )
 
@@ -46,12 +50,16 @@ function Find-XerjBinary {
 }
 
 $XerjBin = Find-XerjBinary
-if (-not $XerjBin -or $WithModel) {
+$needModelDownload = $WithModel -and -not (Test-Path (Join-Path $ModelDir "bundle.json"))
+if (-not $XerjBin -or $needModelDownload) {
   if (-not $XerjBin -and $SkipBinaryInstall) {
     throw "xerj.exe not found and -SkipBinaryInstall was specified."
   }
   Write-Step "Installing xerj.exe via https://xerj.org/get.ps1..."
-  if ($WithModel) { $env:XERJ_WITH_MODEL = "1" }
+  if ($WithModel) {
+    $env:XERJ_WITH_MODEL = "1"
+    $env:XERJ_MODEL_DIR = $ModelDir
+  }
   Invoke-RestMethod -Uri "https://xerj.org/get.ps1" | Invoke-Expression
   $XerjBin = Find-XerjBinary
   if (-not $XerjBin) {
@@ -61,6 +69,15 @@ if (-not $XerjBin -or $WithModel) {
 
 $version = (& $XerjBin --version 2>&1) | Select-Object -First 1
 Write-Okay "Found $XerjBin ($version)"
+
+$UseFactsModel = $false
+if ($WithModel) {
+  if (-not (Test-Path (Join-Path $ModelDir "bundle.json"))) {
+    throw "XERJ-Query model bundle not found at $ModelDir (expected bundle.json)."
+  }
+  $UseFactsModel = $true
+  Write-Okay "XERJ-Query model bundle verified at $ModelDir"
+}
 
 $PluginDest = Join-Path $HOME ".gemini\config\plugins\xerj"
 if (Test-Path $PluginDest) {
@@ -80,26 +97,33 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 # Resolve absolute xerj binary path + runtime env in installed mcp_config.json.
 $McpConfigPath = Join-Path $PluginDest "mcp_config.json"
+$mcpEnv = @{
+  XERJ_URL        = $Url
+  XERJ_DATA_DIR   = $DataDir
+  XERJ_EMBED_MODE = $EmbedMode
+}
+if ($Secure) {
+  $mcpEnv["XERJ_SECURE"] = "true"
+}
+if ($UseFactsModel) {
+  $mcpEnv["XERJ_FACTS_MODEL_DIR"] = $ModelDir
+}
 $mcpConfig = @{
   mcpServers = @{
     xerj = @{
       command = $XerjBin
       args    = @("mcp")
-      env     = @{
-        XERJ_URL        = $Url
-        XERJ_DATA_DIR   = $DataDir
-        XERJ_EMBED_MODE = $EmbedMode
-      }
+      env     = $mcpEnv
     }
   }
 }
 [System.IO.File]::WriteAllText($McpConfigPath, ($mcpConfig | ConvertTo-Json -Depth 5) + "`n", $utf8NoBom)
 Write-Okay "Configured $McpConfigPath -> $XerjBin"
 
-# Resolve absolute python path into installed hooks.json if available.
+# Resolve absolute python path into installed hooks.json if available; otherwise keep polyglot run_session_start.cmd.
 $PyCmd = Get-Command python -ErrorAction SilentlyContinue
 if (-not $PyCmd) { $PyCmd = Get-Command python3 -ErrorAction SilentlyContinue }
-if ($PyCmd) {
+if ($PyCmd -and ($PyCmd.Source -notmatch "WindowsApps")) {
   $HooksPath = Join-Path $PluginDest "hooks.json"
   $hooksObj = @{
     "xerj-session-bootstrap" = @{
@@ -129,14 +153,48 @@ if ($AgyCmd) {
   Write-Host "note: agy CLI not found on PATH; skipping agy plugin validate" -ForegroundColor DarkYellow
 }
 
+function Test-XerjNodeAlive {
+  param([string]$TargetUrl, [string]$TargetDataDir)
+  try {
+    $headers = @{}
+    $adminKey = Join-Path $TargetDataDir "admin.key"
+    if (Test-Path $adminKey) {
+      $key = (Get-Content $adminKey -Raw).Trim()
+      if ($key) { $headers["Authorization"] = "ApiKey $key" }
+    }
+    $null = Invoke-WebRequest -UseBasicParsing -Uri "$TargetUrl/" -Headers $headers -TimeoutSec 2 -ErrorAction Stop
+    return $true
+  } catch {
+    if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401) {
+      return $true
+    }
+    return $false
+  }
+}
+
 if (-not $NoAutoStart) {
   New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
   $uri = [System.Uri]$Url
   $port = if ($uri.Port -gt 0) { $uri.Port } else { 9200 }
 
-  Write-Step "Registering Windows logon autostart for XERJ (mode: $EmbedMode)..."
-  $taskArgs = "--detach --insecure --port $port --data-dir `"$DataDir`" --embed-mode $EmbedMode"
+  $serverFlags = New-Object System.Collections.Generic.List[string]
+  $serverFlags.Add("--detach")
+  if (-not $Secure) { $serverFlags.Add("--insecure") }
+  $serverFlags.Add("--port"); $serverFlags.Add("$port")
+  $serverFlags.Add("--data-dir"); $serverFlags.Add($DataDir)
+  $serverFlags.Add("--embed-mode"); $serverFlags.Add($EmbedMode)
+  if ($UseFactsModel) {
+    $serverFlags.Add("--facts-model-dir"); $serverFlags.Add($ModelDir)
+  }
+
+  $argQuote = {
+    param([string]$s)
+    if ($s -match '[\s"]') { "`"$s`"" } else { $s }
+  }
+  $taskArgs = ($serverFlags | ForEach-Object { & $argQuote $_ }) -join " "
   $taskCmd = "`"$XerjBin`" $taskArgs"
+
+  Write-Step "Registering Windows logon autostart for XERJ (mode: $EmbedMode, secure: $Secure)..."
   $prevEap = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
   & schtasks.exe /Create /TN "xerj-node" /SC ONLOGON /RL LIMITED /F /TR $taskCmd 2>&1 | Out-Null
@@ -147,17 +205,13 @@ if (-not $NoAutoStart) {
   } else {
     $startupDir = [Environment]::GetFolderPath('Startup')
     $vbsPath = Join-Path $startupDir "xerj-node.vbs"
-    $vbsBody = "Set sh = CreateObject(`"WScript.Shell`")`r`nsh.Run `"`"`"$XerjBin`"`" --detach --insecure --port $port --data-dir `"`"$DataDir`"`" --embed-mode $EmbedMode`", 0, False`r`n"
+    $vbsArgs = $taskArgs.Replace('"', '""')
+    $vbsBody = "Set sh = CreateObject(`"WScript.Shell`")`r`nsh.Run `"`"`"$XerjBin`"`" $vbsArgs`", 0, False`r`n"
     [System.IO.File]::WriteAllText($vbsPath, $vbsBody, $utf8NoBom)
     Write-Okay "Registered non-elevated logon launcher at $vbsPath"
   }
 
-  $up = $false
-  try {
-    $null = Invoke-WebRequest -UseBasicParsing -Uri "$Url/" -TimeoutSec 2 -ErrorAction Stop
-    $up = $true
-  } catch {}
-
+  $up = Test-XerjNodeAlive -TargetUrl $Url -TargetDataDir $DataDir
   if ($up) {
     Write-Okay "XERJ node already responding at $Url"
   } else {
@@ -165,15 +219,14 @@ if (-not $NoAutoStart) {
     if ($EmbedMode -eq "neural") {
       Write-Host "note: first neural startup downloads ~90 MB BERT model (all-MiniLM-L6-v2)..." -ForegroundColor DarkGray
     }
-    Start-Process -FilePath $XerjBin -ArgumentList "--detach", "--insecure", "--port", "$port", "--data-dir", $DataDir, "--embed-mode", $EmbedMode -WindowStyle Hidden | Out-Null
+    Start-Process -FilePath $XerjBin -ArgumentList $serverFlags -WindowStyle Hidden | Out-Null
     $ready = $false
     for ($i = 0; $i -lt 120; $i++) {
       Start-Sleep -Milliseconds 500
-      try {
-        $null = Invoke-WebRequest -UseBasicParsing -Uri "$Url/" -TimeoutSec 2 -ErrorAction Stop
+      if (Test-XerjNodeAlive -TargetUrl $Url -TargetDataDir $DataDir) {
         $ready = $true
         break
-      } catch {}
+      }
     }
     if ($ready) {
       Write-Okay "XERJ node is live at $Url"
@@ -183,14 +236,15 @@ if (-not $NoAutoStart) {
   }
 
   if (-not $SkipSkillsIndex) {
-    $nodeAlive = $false
-    try {
-      $null = Invoke-WebRequest -UseBasicParsing -Uri "$Url/" -TimeoutSec 2 -ErrorAction Stop
-      $nodeAlive = $true
-    } catch {}
-    if ($nodeAlive) {
+    if (Test-XerjNodeAlive -TargetUrl $Url -TargetDataDir $DataDir) {
       Write-Step "Starting background skill folder indexing (xerj autoindex --skills)..."
-      Start-Process -FilePath $XerjBin -ArgumentList "autoindex", "--skills", "--url", $Url -WindowStyle Hidden | Out-Null
+      $skillArgs = @("autoindex", "--skills", "--url", $Url)
+      $adminKey = Join-Path $DataDir "admin.key"
+      if ($Secure -and (Test-Path $adminKey)) {
+        $key = (Get-Content $adminKey -Raw).Trim()
+        if ($key) { $skillArgs += @("--api-key", $key) }
+      }
+      Start-Process -FilePath $XerjBin -ArgumentList $skillArgs -WindowStyle Hidden | Out-Null
       Write-Okay "Background skill indexing launched under prefix 'skills-*'"
     }
   }
@@ -202,5 +256,8 @@ Write-Host "  Plugin dir:   $PluginDest"
 Write-Host "  Binary:       $XerjBin"
 Write-Host "  Data dir:     $DataDir"
 Write-Host "  Embed mode:   $EmbedMode"
+Write-Host "  Auth mode:    $(if ($Secure) { 'api-key (admin.key)' } else { 'insecure (loopback dev)' })"
+if ($UseFactsModel) {
+  Write-Host "  Query-1 dir:  $ModelDir"
+}
 Write-Host "  Endpoint:     $Url (console: $Url/_xerj-console/)"
-Write-Host "  Logon task:   schtasks /Query /TN xerj-node"

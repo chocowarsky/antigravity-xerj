@@ -13,7 +13,7 @@ description: >-
 With the Antigravity `xerj` plugin active, the `SessionStart` hook auto-starts
 the local node (`http://127.0.0.1:9200` with neural BERT embeddings when
 configured) and triggers background auto-indexing for new workspaces under an
-`agy-<folder>-<hash>` prefix.
+`agy-<folder>-<hash>` prefix (or reuses an existing custom prefix for the same root).
 
 ## Quick Verification
 
@@ -27,13 +27,20 @@ Confirm the node and active workspace index:
 ## Search & Navigate Code (Before `grep_search`)
 
 - **Find a definition (`xerj_def`):** Pass `symbol` and `prefix`. Returns
-  `file:line` and declaration signature in one call.
+  `file:line` and declaration signature in one call (and reanchors moved lines on `index_stale`).
 - **Find all usages/callers (`xerj_references`):** Pass `symbol` and `prefix`
   to list located reference lines and enclosing symbols.
-- **Semantic + keyword passages (`xerj_hybrid_search` / `xerj_search`):**
-  Combine BM25 keywords and semantic vectors (`body`) for conceptual queries,
-  error strings, PDFs, logs, JSONL, and CSVs.
+- **Keyword / definition-first passages (`xerj_search`):** Pass `prefix` (or `index`)
+  and plain string `query` for code, PDFs, logs, JSONL, and CSVs.
+- **Neural semantic & hybrid search (`xerj_semantic_search` / `xerj_hybrid_search`):**
+  Pass explicit `index` (e.g. `<prefix>-*-docs` or `<prefix>-*`, not `prefix`):
+  `xerj_semantic_search` requires `index`, `field: "body"`, and `query`;
+  `xerj_hybrid_search` requires `index` and `queries: [{"query": ...}, ...]`.
+- **Natural-language filter to DSL (`xerj_plan`):** Pass `prompt` and a single
+  target `index` (e.g. `<prefix>-docs`) to compile validated query DSL.
 - **Batch lookups (`xerj_batch_search`):** Send 1–50 queries in one call.
+- **Verified facts (`xerj_facts_ask`):** Available when the node is started
+  with `--facts-model-dir` (XERJ Query-1).
 
 Always cite the `file:line` returned by XERJ, and inspect the exact lines before
 editing.
@@ -41,7 +48,7 @@ editing.
 ## Manual Index / Refresh (When Needed)
 
 1. Estimate first on large monorepos:
-   `xerj_index_budget` (or `xerj autoindex "<folder>" --prefix <name> --dry-run`)
+   `xerj_index_budget` (pass `path` and `prefix`) or `xerj autoindex "<folder>" --prefix <name> --dry-run`.
 2. Index incrementally:
    `xerj autoindex "<folder>" --prefix <name>`
 

@@ -1,0 +1,77 @@
+name: Antigravity Native Plugin Verification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'plugins/antigravity/**'
+      - 'scripts/install-antigravity.*'
+      - 'scripts/verify-antigravity.*'
+      - 'tests/antigravity/**'
+      - 'docs/ANTIGRAVITY*'
+      - 'engine/crates/xerj-autoindex/src/init.rs'
+      - '.github/workflows/antigravity-plugin.yml'
+  pull_request:
+    paths:
+      - 'plugins/antigravity/**'
+      - 'scripts/install-antigravity.*'
+      - 'scripts/verify-antigravity.*'
+      - 'tests/antigravity/**'
+      - 'docs/ANTIGRAVITY*'
+      - 'engine/crates/xerj-autoindex/src/init.rs'
+      - '.github/workflows/antigravity-plugin.yml'
+
+jobs:
+  plugin-e2e:
+    name: Plugin & 25-Tool MCP E2E (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Static syntax & manifest checks
+        shell: bash
+        run: |
+          python -m py_compile plugins/antigravity/xerj/hooks/session_start.py tests/antigravity/verify_e2e.py
+          python -c "import json; [json.load(open(f, encoding='utf-8')) for f in ['plugins/antigravity/xerj/plugin.json','plugins/antigravity/xerj/hooks.json','plugins/antigravity/xerj/mcp_config.json']]"
+
+      - name: Install official XERJ release binary (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          curl -fsSL https://xerj.org/get | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install official XERJ release binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://xerj.org/get.ps1 | iex
+          "$env:LOCALAPPDATA\Programs\xerj" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Run Antigravity E2E verification suite (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash ./scripts/verify-antigravity.sh --benchmark
+
+      - name: Run Antigravity E2E verification suite (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File .\scripts\verify-antigravity.ps1 -Benchmark
+
+  rust-init-tests:
+    name: Rust xerj init Antigravity tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test xerj-autoindex init module
+        working-directory: engine
+        run: cargo test --locked -p xerj-autoindex init::

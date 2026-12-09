@@ -8,8 +8,8 @@ and MCP server for AI agents.
 
 - `plugin.json` — Antigravity plugin manifest (strictly validated)
 - `mcp_config.json` — Registers the `xerj` MCP server (`xerj mcp`)
-- `hooks.json` & `hooks/session_start.py` — `SessionStart` hook that auto-starts the local loopback XERJ node (`--detach`), background-indexes safe workspaces, and injects the active prefix
-- `rules/AGENTS.md` — Search-first routing rule (`xerj_def`, `xerj_references`, `xerj_hybrid_search`, `xerj_search`, `xerj_batch_search`, `xerj_memory_*`)
+- `hooks.json`, `hooks/run_session_start.cmd`, `hooks/session_start.py` — Cross-platform `SessionStart` hook emitting Antigravity `injectSteps` protojson to auto-start the local loopback node (`--detach`), background-index safe workspaces, detect existing custom prefixes, and inject the active prefix
+- `rules/AGENTS.md` — Always-on Search-First routing rule (`xerj_def`, `xerj_references`, `xerj_hybrid_search`, `xerj_search`, `xerj_batch_search`, `xerj_plan`, `xerj_memory_*`, `xerj_brain_*`, `xerj_hub_*`)
 - `skills/`:
   - `xerj` — Code search, `xerj autoindex`, and reference coding
   - `xerj-hub` — Corpus Hub queries (`xerj_hub_find`, `xerj_hub_ask`, `xerj_hub_def`)
@@ -19,19 +19,19 @@ and MCP server for AI agents.
 
 ## Quick Install (Always-On "Ferrari" Setup)
 
-Windows PowerShell (registers logon task `xerj-node`, starts neural node, indexes skills, installs plugin):
+Windows (PowerShell 5.1+ or `pwsh`):
 
 ```powershell
-pwsh ./scripts/install-antigravity.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\install-antigravity.ps1
 ```
 
-macOS / Linux (installs `xerj service`, starts neural node, indexes skills, installs plugin):
+macOS / Linux:
 
 ```bash
 bash ./scripts/install-antigravity.sh
 ```
 
-Or install only the plugin bundle directly via `agy` CLI:
+Or install only the plugin bundle directly via `agy` CLI (after installing `xerj` on `PATH`):
 
 ```bash
 agy plugin install https://github.com/chocowarsky/xerj/tree/main/plugins/antigravity/xerj

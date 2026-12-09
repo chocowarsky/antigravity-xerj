@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 /// exits 5 there).
 fn usage(hub: bool) -> String {
     let hub_skill = if hub {
-        "    .claude/skills/xerj-hub/SKILL.md\n                                 teach `xerj \"<question>\"`: when to ask the\n                                 hub, `--def`, the MCP registration per client\n"
+        "    .claude/skills/xerj-hub/SKILL.md\n                                 teach `xerj \"<question>\"`: when to ask the\n                                 hub, `--def`, the MCP registration per client\n    .agents/skills/xerj-hub/SKILL.md\n                                 the same hub skill for Antigravity (if .agents/)\n"
     } else {
         ""
     };
@@ -59,6 +59,8 @@ config for each — with a .bak backup for any file it edits:
     .qwen/settings.json          register `xerj mcp` for Qwen Code (if .qwen/)
     .kiro/settings/mcp.json      register `xerj mcp` for Kiro (if .kiro/)
     .factory/mcp.json            register `xerj mcp` for Factory Droid (if .factory/)
+    .agents/mcp_config.json      register `xerj mcp` for Antigravity (if .agents/)
+    .agents/skills/xerj/SKILL.md Antigravity workspace skill (if .agents/)
     AGENTS.md                    a short XERJ section (appended if the file
                                  exists, created otherwise)
 
@@ -73,7 +75,7 @@ OPTIONS:
     --platform <HOST>
                     also wire a host even when its project directory or
                     marker is absent (claude, cursor, codex, opencode,
-                    gemini, qwen, kiro, factory)
+                    gemini, qwen, kiro, factory, antigravity)
     --memory        opt in to project-local Claude Code session handoff (macOS/Linux)
     --hooks         opt in to advisory search hints (macOS/Linux)
     --host <HOST>   with --hooks: claude (default) or gemini
@@ -306,6 +308,7 @@ fn mcp_registration(bin: &str, url: &str) -> String {
          \x20 Cursor:  `.cursor/mcp.json` when that directory exists (init writes it; root key \"mcpServers\")\n\
          \x20 OpenCode:  `opencode.json` when present or `.opencode/` exists (init writes it; key \"mcp.servers\")\n\
          \x20 Gemini CLI, Qwen Code, Kiro, Factory Droid:  init writes `.gemini/settings.json`, `.qwen/settings.json`, `.kiro/settings/mcp.json`, `.factory/mcp.json` when present (root key \"mcpServers\")\n\
+         \x20 Antigravity:  `.agents/mcp_config.json` when `.agents/` exists or `--platform antigravity` is passed (root key \"mcpServers\"); global plugin: `agy plugin install`\n\
          \x20 Kimi CLI:  `~/.kimi-code/mcp.json` (user) or `.kimi-code/mcp.json` (project); root key \"mcpServers\"; the current CLI, not the archived `~/.kimi/mcp.json`\n\
          \x20 Windsurf, Claude Desktop, Cline:  copy the \"xerj\" entry from .mcp.json; the root key is \"mcpServers\"\n\
          \x20 VS Code (.vscode/mcp.json):  root key \"servers\", not \"mcpServers\"; the entry needs \"type\": \"stdio\"\n\
@@ -751,6 +754,7 @@ pub(crate) enum Platform {
     Qwen,
     Kiro,
     Factory,
+    Antigravity,
 }
 
 impl Platform {
@@ -764,8 +768,9 @@ impl Platform {
             "qwen" | "qwen-code" => Ok(Self::Qwen),
             "kiro" => Ok(Self::Kiro),
             "factory" | "droid" | "factory-droid" => Ok(Self::Factory),
+            "antigravity" | "agy" => Ok(Self::Antigravity),
             _ => Err(format!(
-                "unknown platform '{value}'; use claude, cursor, codex, opencode, gemini, qwen, kiro, or factory"
+                "unknown platform '{value}'; use claude, cursor, codex, opencode, gemini, qwen, kiro, factory, or antigravity"
             )),
         }
     }
@@ -785,7 +790,7 @@ struct InitFlags {
 fn push_platforms(platforms: &mut Vec<Platform>, raw: &str) -> Result<(), String> {
     if raw.is_empty() {
         return Err(
-            "xerj init: --platform requires a host name (claude, cursor, codex, opencode, gemini, qwen, kiro, or factory)"
+            "xerj init: --platform requires a host name (claude, cursor, codex, opencode, gemini, qwen, kiro, factory, or antigravity)"
                 .into(),
         );
     }
@@ -843,7 +848,7 @@ fn read_init_flags(args: impl IntoIterator<Item = String>) -> Result<InitFlags, 
             }
             "--platform" => {
                 let value = it.next().ok_or(
-                    "xerj init: --platform requires a host name (claude, cursor, codex, opencode, gemini, qwen, kiro, or factory)",
+                    "xerj init: --platform requires a host name (claude, cursor, codex, opencode, gemini, qwen, kiro, factory, or antigravity)",
                 )?;
                 push_platforms(&mut platforms, &value)?;
             }
@@ -1064,6 +1069,21 @@ pub(crate) fn run_init_with_platforms(
     if cwd.join(".factory").is_dir() || force(Platform::Factory) {
         out.push(register_mcp(&cwd.join(".factory/mcp.json"), url, dry)?);
     }
+    if cwd.join(".agents").is_dir() || force(Platform::Antigravity) {
+        out.push(register_mcp(&cwd.join(".agents/mcp_config.json"), url, dry)?);
+        out.push(write_teaching_file(
+            &cwd.join(".agents/skills/xerj/SKILL.md"),
+            &skill_md(),
+            dry,
+        )?);
+        if hub {
+            out.push(write_teaching_file(
+                &cwd.join(".agents/skills/xerj-hub/SKILL.md"),
+                HUB_SKILL_MD,
+                dry,
+            )?);
+        }
+    }
 
     // 2) Claude Code skills — written whenever the project (or user) uses
     //    Claude Code; the directory existing is the signal. Two files: the
@@ -1243,6 +1263,7 @@ mod tests {
             ".qwen",
             ".kiro",
             ".factory",
+            ".agents",
         ] {
             assert!(
                 !d.path().join(absent).exists(),
@@ -1531,6 +1552,7 @@ mod tests {
             Platform::Kiro,
             Platform::Factory,
             Platform::Codex,
+            Platform::Antigravity,
         ];
         let dry_lines =
             run_init_for_platforms(dry.path(), "http://127.0.0.1:9200", true, &all).unwrap();
@@ -1543,6 +1565,8 @@ mod tests {
             ".kiro/settings/mcp.json",
             ".factory/mcp.json",
             ".codex/config.toml",
+            ".agents/mcp_config.json",
+            ".agents/skills/xerj/SKILL.md",
         ] {
             assert!(
                 has_report(&dry_lines, "would write", rel),
@@ -1563,6 +1587,8 @@ mod tests {
             ".kiro/settings/mcp.json",
             ".factory/mcp.json",
             ".codex/config.toml",
+            ".agents/mcp_config.json",
+            ".agents/skills/xerj/SKILL.md",
         ] {
             assert!(has_report(&lines, "wrote", rel), "{rel}: {lines:?}");
             assert!(d.path().join(rel).exists(), "{rel} must exist");
@@ -2175,6 +2201,9 @@ mod tests {
             ".qwen/settings.json",
             ".kiro/settings/mcp.json",
             ".factory/mcp.json",
+            ".agents/mcp_config.json",
+            ".agents/skills/xerj/SKILL.md",
+            ".agents/skills/xerj-hub/SKILL.md",
             "AGENTS.md",
             "--platform",
         ] {
@@ -2198,6 +2227,8 @@ mod tests {
             ".qwen/settings.json",
             ".kiro/settings/mcp.json",
             ".factory/mcp.json",
+            ".agents/mcp_config.json",
+            ".agents/skills/xerj/SKILL.md",
             "AGENTS.md",
         ] {
             assert!(no_hub.contains(file), "--help does not list {file}");
@@ -2515,9 +2546,12 @@ mod tests {
         let d = tmp();
         fs::create_dir_all(d.path().join(".claude")).unwrap();
         fs::create_dir_all(d.path().join(".cursor")).unwrap();
+        fs::create_dir_all(d.path().join(".agents")).unwrap();
         let lines = run_init_with(d.path(), "http://x:1", false, false).unwrap();
         assert!(d.path().join(".claude/skills/xerj/SKILL.md").exists());
         assert!(d.path().join(".cursor/rules/xerj.mdc").exists());
+        assert!(d.path().join(".agents/mcp_config.json").exists());
+        assert!(d.path().join(".agents/skills/xerj/SKILL.md").exists());
         assert!(d.path().join(".mcp.json").exists());
         assert!(
             !d.path().join(".claude/skills/xerj-hub").exists(),
@@ -2525,6 +2559,10 @@ mod tests {
         );
         assert!(
             !d.path().join(".cursor/rules/xerj-hub.mdc").exists(),
+            "{lines:?}"
+        );
+        assert!(
+            !d.path().join(".agents/skills/xerj-hub").exists(),
             "{lines:?}"
         );
         let closing = closing_message("/usr/local/bin/xerj", DEFAULT_URL, false);
@@ -2552,6 +2590,29 @@ mod tests {
         assert!(
             note.contains("XERJ_AUTH") && !note.contains("admin key at"),
             "a remote node gets the manual step, never a local key: {note}"
+        );
+    }
+
+    #[test]
+    fn antigravity_workspace_config_and_skills_follow_agents_marker() {
+        let bare = tmp();
+        run_init_in(bare.path(), "http://127.0.0.1:9200", false).unwrap();
+        assert!(!bare.path().join(".agents").exists());
+
+        let d = tmp();
+        fs::create_dir_all(d.path().join(".agents")).unwrap();
+        let lines = run_init_in(d.path(), "http://127.0.0.1:9200", false).unwrap();
+        assert!(has_report(&lines, "wrote", ".agents/mcp_config.json"), "{lines:?}");
+        assert!(has_report(&lines, "wrote", ".agents/skills/xerj/SKILL.md"), "{lines:?}");
+        assert!(has_report(&lines, "wrote", ".agents/skills/xerj-hub/SKILL.md"), "{lines:?}");
+        let cfg: Value = serde_json::from_str(
+            &fs::read_to_string(d.path().join(".agents/mcp_config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cfg["mcpServers"]["xerj"]["args"], json!(["mcp"]));
+        assert_eq!(
+            cfg["mcpServers"]["xerj"]["env"]["XERJ_URL"],
+            "http://127.0.0.1:9200"
         );
     }
 }
