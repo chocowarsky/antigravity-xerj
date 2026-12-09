@@ -597,8 +597,8 @@ def verify_postgres_cdc(mcp: McpClient, pg_url: str, pg_pw_env: str, pg_table: s
         time.sleep(0.5)
     assert "streaming" in st_txt.lower() or "polling" in st_txt.lower(), f"Source did not reach streaming: {st_txt}"
 
-    # Search snapshotted seed row
-    _, snap_txt, _ = mcp.call("xerj_search", {"prefix": "pgcdc", "query": "seed_cdc_token"})
+    # Search snapshotted seed row (structured DSL targets the table's `item` column)
+    _, snap_txt, _ = mcp.call("xerj_search", {"prefix": "pgcdc", "query": {"match": {"item": "seed_cdc_token"}}})
     assert "seed_cdc_token" in snap_txt, f"Snapshot row missing in pgcdc: {snap_txt}"
 
     # Insert a live row via psql if available and verify logical replication picks it up!
@@ -617,7 +617,7 @@ def verify_postgres_cdc(mcp: McpClient, pg_url: str, pg_pw_env: str, pg_table: s
         )
         rep_deadline = time.time() + 15.0
         while time.time() < rep_deadline:
-            _, live_txt, _ = mcp.call("xerj_search", {"prefix": "pgcdc", "query": "live_cdc_token_99"})
+            _, live_txt, _ = mcp.call("xerj_search", {"prefix": "pgcdc", "query": {"match": {"item": "live_cdc_token_99"}}})
             if "live_cdc_token_99" in live_txt:
                 live_replicated = True
                 break
