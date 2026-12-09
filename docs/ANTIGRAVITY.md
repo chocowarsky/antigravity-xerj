@@ -1,24 +1,22 @@
-# Native Google Antigravity Integration
+# Native Google Antigravity Integration (Always-On)
 
 This fork ships a native **Google Antigravity** plugin bundle at
-[`plugins/antigravity/xerj/`](../plugins/antigravity/xerj/) and one-command
-installers for Windows, macOS, and Linux.
+[`plugins/antigravity/xerj/`](../plugins/antigravity/xerj/) designed to make
+XERJ Antigravity's **always-on, #1 default search, symbol-navigation, and memory
+engine**.
 
 ## What the Native Plugin Includes
 
 - **`plugin.json`** — Antigravity plugin manifest (`name: "xerj"`, logo, 3 suggested prompts)
 - **`mcp_config.json`** — Registers the `xerj` MCP stdio server (`xerj mcp`)
-- **`rules/AGENTS.md`** — Search-first guidance (`xerj_def`, `xerj_references`, `xerj_search`, `xerj_batch_search`)
-- **5 native skills (`skills/`):**
-  - `xerj` — Code search, `xerj autoindex`, and reference coding
-  - `xerj-hub` — Corpus Hub lookup (`xerj_hub_find`, `xerj_hub_ask`, `xerj_hub_def`)
-  - `xerj-memory` — Cross-session memory (`xerj_memory_*`) and Second Brain graph (`xerj_brain_*`)
-  - `xerj-find` — Document search with file/page/slide/sheet citations
-  - `xerj-index` — Incremental local document folder indexing
+- **`hooks.json` + `hooks/session_start.py`** — `SessionStart` hook that:
+  1. Probes `http://127.0.0.1:9200/` and auto-starts `xerj --detach` if stopped.
+  2. Checks if the current workspace is indexed and launches a safe, bounded background `xerj autoindex` for new projects (`<= 2,500` files / `<= 150 MB`, skipping `$HOME` and `.xerj-no-autoindex`).
+  3. Injects the active `--prefix` and Search-First directive into the session.
+- **`rules/AGENTS.md`** — Always-on Search-First routing table (`xerj_def`, `xerj_references`, `xerj_hybrid_search`, `xerj_search`, `xerj_batch_search`, `xerj_memory_*`, `xerj_hub_*`)
+- **5 native skills (`skills/`):** `xerj`, `xerj-hub`, `xerj-memory`, `xerj-find`, `xerj-index`
 
-## Install
-
-### Option A: One-command installer (installs binary + native plugin)
+## Install (Always-On "Ferrari" Setup)
 
 Windows (PowerShell):
 
@@ -26,40 +24,39 @@ Windows (PowerShell):
 pwsh ./scripts/install-antigravity.ps1
 ```
 
-Pass `-StartNode` to also start a loopback XERJ node automatically.
-
 macOS / Linux:
 
 ```bash
 bash ./scripts/install-antigravity.sh
 ```
 
-Pass `--start-node` to also start a loopback XERJ node automatically.
+What the installer sets up automatically:
+1. Installs `xerj` (`v1.0.0-rc.105+`) if missing.
+2. Installs `~/.gemini/config/plugins/xerj` in-place and resolves exact binary paths.
+3. Registers the user logon daemon (`xerj-node` via Windows Task Scheduler, or `xerj service install` on Linux/macOS) with `--embed-mode neural` (built-in ~90 MB BERT `all-MiniLM-L6-v2` semantic embeddings; pass `-EmbedMode lexical` / `--embed-mode lexical` to stay 100% offline with zero model download).
+4. Starts the node detached and runs `xerj autoindex --skills`.
 
-### Option B: Direct install via `agy` CLI
+> **Tip (Zero-Prompt MCP):** On your first `xerj_xerj` tool call in an interactive Antigravity conversation, choose **Always Allow** so subsequent searches and definitions execute seamlessly without permission prompts.
 
-1. Install the `xerj` binary (`irm https://xerj.org/get.ps1 | iex` on Windows, or `curl -fsSL https://xerj.org/get | sh` on macOS/Linux).
-2. Install the plugin directly from GitHub:
+### Direct `agy` CLI Plugin Install (Plugin Only)
 
 ```bash
 agy plugin install https://github.com/chocowarsky/xerj/tree/main/plugins/antigravity/xerj
 ```
 
-3. Start a local node (keep `--data-dir` outside any folder you index):
-
-```bash
-xerj --insecure --data-dir ~/xerj-data
-```
-
-## Validate
+## Validate & Self-Test
 
 ```bash
 agy plugin validate --strict ~/.gemini/config/plugins/xerj
 ```
 
-Run the end-to-end self-test (validates the plugin, starts an isolated temporary
-node on port `9299`, autoindexes sample files, exercises MCP tools, and cleans up):
+Run the automated end-to-end self-test (validates plugin, tests `SessionStart` hook, boots an isolated node on port `9299`, runs autoindex + MCP tools, and cleans up):
 
 ```powershell
 pwsh ./scripts/verify-antigravity.ps1 -ValidateInstalled
 ```
+
+## Manage or Uninstall the Background Daemon
+
+- **Windows:** `schtasks /Query /TN xerj-node` | Remove: `schtasks /Delete /TN xerj-node /F`
+- **Linux / macOS:** `xerj service status` | Remove: `xerj service uninstall`

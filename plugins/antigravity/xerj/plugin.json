@@ -1,13 +1,13 @@
 {
   "name": "xerj",
   "displayName": "XERJ",
-  "version": "1.0.0",
-  "description": "Local-first AI search engine and MCP server for Antigravity: tree-sitter symbol lookup, BM25/vector/hybrid code and document search, persistent agent memory, and Corpus Hub packs.",
+  "version": "1.1.0",
+  "description": "Always-on local AI search engine and MCP server for Antigravity: auto-start daemon, neural BERT + BM25 hybrid search, tree-sitter symbol lookup, background workspace auto-indexing, persistent memory, and Corpus Hub.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "Index this workspace with XERJ and map its symbols and datasets",
-    "Find the definition and all references of a symbol using XERJ instead of grep",
-    "Store our architectural decisions in XERJ agent memory for future sessions"
+    "Search this workspace for our main architecture or error-handling flow using XERJ",
+    "Find the definition and all callers of a symbol using XERJ instead of grep",
+    "Recall and update our architectural decisions in XERJ agent memory"
   ],
   "author": {
     "name": "xerj-org (upstream) / chocowarsky (Antigravity native plugin)",

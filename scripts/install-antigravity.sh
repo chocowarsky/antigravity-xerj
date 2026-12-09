@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-URL="${XERJ_URL:-http://localhost:9200}"
+URL="${XERJ_URL:-http://127.0.0.1:9200}"
 DATA_DIR="${XERJ_DATA_DIR:-$HOME/xerj-data}"
+EMBED_MODE="${XERJ_EMBED_MODE:-neural}"
 SKIP_BINARY=0
-START_NODE=0
+NO_AUTO_START=0
+SKIP_SKILLS_INDEX=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -16,12 +18,20 @@ while [ "$#" -gt 0 ]; do
       DATA_DIR="${2:?--data-dir requires a value}"
       shift 2
       ;;
+    --embed-mode)
+      EMBED_MODE="${2:?--embed-mode requires neural or lexical}"
+      shift 2
+      ;;
     --skip-binary-install)
       SKIP_BINARY=1
       shift
       ;;
-    --start-node)
-      START_NODE=1
+    --no-auto-start)
+      NO_AUTO_START=1
+      shift
+      ;;
+    --skip-skills-index)
+      SKIP_SKILLS_INDEX=1
       shift
       ;;
     -h|--help)
@@ -29,10 +39,12 @@ while [ "$#" -gt 0 ]; do
 Usage: install-antigravity.sh [OPTIONS]
 
 Options:
-  --url <URL>              XERJ node URL (default: http://localhost:9200)
-  --data-dir <DIR>         Data directory if using --start-node (default: ~/xerj-data)
-  --skip-binary-install    Fail instead of installing xerj if not already installed
-  --start-node             Start a background loopback node if none responds at --url
+  --url <URL>                XERJ node URL (default: http://127.0.0.1:9200)
+  --data-dir <DIR>           Data directory (default: ~/xerj-data)
+  --embed-mode <MODE>        neural (default) or lexical
+  --skip-binary-install      Fail instead of installing xerj if missing
+  --no-auto-start            Do not install user service or start background node
+  --skip-skills-index        Skip indexing installed agent skill folders
 EOF
       exit 0
       ;;
@@ -82,9 +94,8 @@ fi
 
 echo " ok  Found $XERJ_BIN ($("$XERJ_BIN" --version | head -n 1))"
 
-mkdir -p "$(dirname "$PLUGIN_DEST")"
-rm -rf "$PLUGIN_DEST"
-cp -R "$PLUGIN_SRC" "$PLUGIN_DEST"
+mkdir -p "$PLUGIN_DEST"
+cp -R "$PLUGIN_SRC"/. "$PLUGIN_DEST"/
 
 cat >"$PLUGIN_DEST/mcp_config.json" <<EOF
 {
@@ -93,12 +104,31 @@ cat >"$PLUGIN_DEST/mcp_config.json" <<EOF
       "command": "$XERJ_BIN",
       "args": ["mcp"],
       "env": {
-        "XERJ_URL": "$URL"
+        "XERJ_URL": "$URL",
+        "XERJ_DATA_DIR": "$DATA_DIR",
+        "XERJ_EMBED_MODE": "$EMBED_MODE"
       }
     }
   }
 }
 EOF
+
+PY_BIN="$(command -v python3 || command -v python || true)"
+if [ -n "$PY_BIN" ]; then
+  cat >"$PLUGIN_DEST/hooks.json" <<EOF
+{
+  "xerj-session-bootstrap": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "\"$PY_BIN\" hooks/session_start.py",
+        "timeout": 5
+      }
+    ]
+  }
+}
+EOF
+fi
 echo " ok  Installed native Antigravity plugin to $PLUGIN_DEST"
 
 if command -v agy >/dev/null 2>&1; then
@@ -106,25 +136,26 @@ if command -v agy >/dev/null 2>&1; then
   agy plugin validate --strict "$PLUGIN_DEST"
 fi
 
-if [ "$START_NODE" = "1" ]; then
-  if curl -fsS "$URL/" >/dev/null 2>&1; then
-    echo " ok  XERJ node already responding at $URL"
-  else
-    mkdir -p "$DATA_DIR"
-    nohup "$XERJ_BIN" --insecure --data-dir "$DATA_DIR" >/dev/null 2>&1 &
-    for _ in $(seq 1 30); do
-      if curl -fsS "$URL/" >/dev/null 2>&1; then
-        echo " ok  XERJ node is live at $URL"
-        break
-      fi
-      sleep 0.5
-    done
+if [ "$NO_AUTO_START" = "0" ]; then
+  mkdir -p "$DATA_DIR"
+  echo "==> Installing user service via xerj service install..."
+  "$XERJ_BIN" service install --insecure --data-dir "$DATA_DIR" --embed-mode "$EMBED_MODE" || true
+
+  if ! curl -fsS "$URL/" >/dev/null 2>&1; then
+    echo "==> Starting detached XERJ node at $URL (mode: $EMBED_MODE)..."
+    "$XERJ_BIN" --detach --insecure --data-dir "$DATA_DIR" --embed-mode "$EMBED_MODE" || true
+  fi
+
+  if [ "$SKIP_SKILLS_INDEX" = "0" ] && curl -fsS "$URL/" >/dev/null 2>&1; then
+    nohup "$XERJ_BIN" autoindex --skills --url "$URL" >/dev/null 2>&1 &
+    echo " ok  Background skill indexing launched under prefix 'skills-*'"
   fi
 fi
 
 echo ""
-echo "XERJ is installed natively for Antigravity:"
+echo "XERJ is installed natively & always-on for Antigravity:"
 echo "  Plugin dir: $PLUGIN_DEST"
 echo "  Binary:     $XERJ_BIN"
-echo "  Start node: $XERJ_BIN --insecure --data-dir $DATA_DIR"
-echo "  Index repo: $XERJ_BIN autoindex <folder> --prefix <name>"
+echo "  Data dir:   $DATA_DIR"
+echo "  Embed mode: $EMBED_MODE"
+echo "  Endpoint:   $URL"

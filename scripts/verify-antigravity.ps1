@@ -55,7 +55,10 @@ if ($AgyCmd) {
     if (-not $entry -or -not $entry.enabled) {
       throw "Plugin 'xerj' is not enabled in agy plugin list"
     }
-    Write-Okay "Plugin 'xerj' is enabled in Antigravity ($($entry.skills.Count) skills, $($entry.mcpServers.Count) MCP server)"
+    if (-not $entry.hooks -or $entry.hooks.Count -lt 1) {
+      throw "Plugin 'xerj' is missing registered SessionStart hook"
+    }
+    Write-Okay "Plugin 'xerj' is enabled in Antigravity ($($entry.skills.Count) skills, $($entry.hooks.Count) hook, $($entry.mcpServers.Count) MCP server)"
   }
 } else {
   Write-Host "note: agy CLI not found; skipping agy plugin validate" -ForegroundColor DarkYellow
@@ -179,6 +182,26 @@ finally:
 
   & $PythonCmd.Source $PyScript $XerjBin $Url
   if ($LASTEXITCODE -ne 0) { throw "MCP verification suite failed" }
+
+  Write-Step "Testing SessionStart hook contract (hooks/session_start.py)..."
+  $HookScript = Join-Path $PluginDir "hooks\session_start.py"
+  $HookInput = @{
+    conversationId = "verify-conv"
+    workspacePaths = @($WorkDir)
+    cwd            = $WorkDir
+    hookEventName  = "SessionStart"
+  } | ConvertTo-Json -Compress
+  $env:XERJ_URL = $Url
+  $env:XERJ_DATA_DIR = $DataDir
+  $env:XERJ_EMBED_MODE = "lexical"
+  $HookOut = $HookInput | & $PythonCmd.Source $HookScript
+  if ($LASTEXITCODE -ne 0) { throw "SessionStart hook exited $LASTEXITCODE" }
+  $HookJson = ($HookOut -join "`n") | ConvertFrom-Json
+  $SysMsg = $HookJson.injectSteps[0].systemMessage.systemMessage
+  if (-not $SysMsg -or ($SysMsg -notmatch "XERJ Search Engine")) {
+    throw "Unexpected SessionStart hook output: $HookOut"
+  }
+  Write-Okay "SessionStart hook contract passed"
   Write-Okay "All Antigravity + XERJ verification checks passed!"
 } finally {
   if ($NodeProc -and -not $NodeProc.HasExited) {
