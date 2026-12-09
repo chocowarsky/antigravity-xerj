@@ -93,4 +93,6 @@ jobs:
 
       - name: Test xerj-autoindex init module
         working-directory: engine
-        run: cargo test --locked -p xerj-autoindex init::
+        run: |
+          cargo test --locked -p xerj-autoindex init::
+
