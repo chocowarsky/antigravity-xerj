@@ -1063,10 +1063,11 @@ def run_verification(args: argparse.Namespace) -> dict:
         hook_py = plugin_dir / "hooks" / "session_start.py"
         launcher = plugin_dir / "hooks" / "run_session_start.cmd"
 
+        bin_path_env = f"{Path(xerj_bin).resolve().parent}{os.pathsep}{os.environ.get('PATH', '')}"
         hook_custom, ms_warm = run_hook(
             hook_py,
             {"workspacePaths": [str(work_dir)], "cwd": str(work_dir), "hookEventName": "SessionStart"},
-            env_extra={"XERJ_URL": url, "XERJ_DATA_DIR": str(data_dir), "XERJ_EMBED_MODE": embed_mode},
+            env_extra={"PATH": bin_path_env, "XERJ_URL": url, "XERJ_DATA_DIR": str(data_dir), "XERJ_EMBED_MODE": embed_mode},
         )
         record("session_start_warm", ms_warm)
         msg_custom = hook_custom["injectSteps"][0]["systemMessage"]["systemMessage"]
@@ -1075,7 +1076,7 @@ def run_verification(args: argparse.Namespace) -> dict:
         hook_poly, ms_poly = run_hook(
             hook_py,
             {"workspacePaths": [str(work_dir)], "cwd": str(work_dir), "hookEventName": "SessionStart"},
-            env_extra={"XERJ_URL": url, "XERJ_DATA_DIR": str(data_dir), "XERJ_EMBED_MODE": embed_mode},
+            env_extra={"PATH": bin_path_env, "XERJ_URL": url, "XERJ_DATA_DIR": str(data_dir), "XERJ_EMBED_MODE": embed_mode},
             via_launcher=launcher,
         )
         record("session_start_polyglot", ms_poly)
@@ -1108,7 +1109,7 @@ def run_verification(args: argparse.Namespace) -> dict:
         hook_optout, _ = run_hook(
             hook_py,
             {"workspacePaths": [str(opt_out_ws)], "cwd": str(opt_out_ws), "hookEventName": "SessionStart"},
-            env_extra={"XERJ_URL": url, "XERJ_DATA_DIR": str(data_dir)},
+            env_extra={"PATH": bin_path_env, "XERJ_URL": url, "XERJ_DATA_DIR": str(data_dir)},
         )
         assert "background auto-indexing started" not in hook_optout["injectSteps"][0]["systemMessage"]["systemMessage"]
 
@@ -1148,7 +1149,7 @@ def run_verification(args: argparse.Namespace) -> dict:
         hook_auth, _ = run_hook(
             hook_py,
             {"workspacePaths": [str(work_dir)], "cwd": str(work_dir), "hookEventName": "SessionStart"},
-            env_extra={"XERJ_URL": auth_url, "XERJ_DATA_DIR": str(auth_data), "XERJ_EMBED_MODE": "lexical"},
+            env_extra={"PATH": bin_path_env, "XERJ_URL": auth_url, "XERJ_DATA_DIR": str(auth_data), "XERJ_EMBED_MODE": "lexical"},
         )
         msg_auth = hook_auth["injectSteps"][0]["systemMessage"]["systemMessage"]
         assert "auth-custom" in msg_auth, f"Authenticated admin.key prefix check failed: {msg_auth}"
