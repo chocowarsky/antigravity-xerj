@@ -205,7 +205,11 @@ if [ "$NO_AUTO_START" = "0" ]; then
   echo "==> Installing user service via xerj service install..."
   "$XERJ_BIN" service install "${SERVER_FLAGS[@]}" || true
 
-  if ! curl -fsS "$URL/" >/dev/null 2>&1; then
+  PROBE_ARGS=(-fsS)
+  if [ "$SECURE" = "1" ] && [ -f "$DATA_DIR/admin.key" ]; then
+    PROBE_ARGS+=(-H "Authorization: ApiKey $(cat "$DATA_DIR/admin.key")")
+  fi
+  if ! curl "${PROBE_ARGS[@]}" "$URL/" >/dev/null 2>&1; then
     echo "==> Starting detached XERJ node at $URL (mode: $EMBED_MODE)..."
     "$XERJ_BIN" --detach "${SERVER_FLAGS[@]}" || true
   fi
@@ -215,7 +219,11 @@ if [ "$NO_AUTO_START" = "0" ]; then
     if [ "$SECURE" = "1" ] && [ -f "$DATA_DIR/admin.key" ]; then
       SKILL_ARGS+=(--api-key "$(cat "$DATA_DIR/admin.key")")
     fi
-    nohup "$XERJ_BIN" "${SKILL_ARGS[@]}" >/dev/null 2>&1 &
+    if command -v setsid >/dev/null 2>&1; then
+      setsid -f "$XERJ_BIN" "${SKILL_ARGS[@]}" </dev/null >/dev/null 2>&1 || true
+    else
+      nohup "$XERJ_BIN" "${SKILL_ARGS[@]}" </dev/null >/dev/null 2>&1 &
+    fi
     echo " ok  Background skill indexing launched under prefix 'skills-*'"
   fi
 fi

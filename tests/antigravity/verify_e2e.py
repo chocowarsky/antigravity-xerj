@@ -306,7 +306,7 @@ def run_hook(
         if os.name == "nt":
             cmd = ["cmd.exe", "/c", str(via_launcher)]
         else:
-            cmd = ["sh", str(via_launcher)]
+            cmd = ["sh", "-c", '"$1"', "_", str(via_launcher)]
     else:
         cmd = [sys.executable, str(hook_py)]
     t0 = time.perf_counter()
@@ -750,6 +750,16 @@ def run_verification(args: argparse.Namespace) -> dict:
         subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ref_repo, check=True)
 
         iso_code_home = iso_home / ".xerj-code"
+        real_hf = Path.home() / ".cache" / "huggingface"
+        if args.neural and real_hf.is_dir():
+            iso_hf_parent = iso_home / ".cache"
+            iso_hf_parent.mkdir(parents=True, exist_ok=True)
+            iso_hf = iso_hf_parent / "huggingface"
+            if not iso_hf.exists():
+                try:
+                    iso_hf.symlink_to(real_hf, target_is_directory=True)
+                except OSError:
+                    pass
         iso_env = os.environ.copy()
         iso_env["HOME"] = str(iso_home)
         iso_env["USERPROFILE"] = str(iso_home)
@@ -773,7 +783,7 @@ def run_verification(args: argparse.Namespace) -> dict:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        wait_node_up(url, timeout_s=60.0 if args.neural else 30.0)
+        wait_node_up(url, timeout_s=120.0 if args.neural else 30.0)
         print(f" ok  Node UP at {url}")
 
         custom_prefix = "custom-agy-ws"
