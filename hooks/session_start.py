@@ -141,7 +141,9 @@ def spawn_detached(cmd: list[str], extra_env: dict[str, str] | None = None) -> N
         "env": env,
     }
     if os.name == "nt":
-        creationflags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
+        # Use CREATE_NO_WINDOW (not DETACHED_PROCESS) so Windows 11 Terminal
+        # does not allocate a blank console window for background child processes.
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
             subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
         )
         kwargs["creationflags"] = creationflags
@@ -374,6 +376,9 @@ def bg_index_worker(
     if auth and not env.get("XERJ_AUTH") and not env.get("XERJ_API_KEY"):
         env["XERJ_AUTH"] = auth
     try:
+        run_kwargs: dict = {}
+        if os.name == "nt":
+            run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         proc = subprocess.run(
             [xerj_bin, "autoindex", ws, "--prefix", prefix, "--url", url, "--yes"],
             stdin=subprocess.DEVNULL,
@@ -384,6 +389,7 @@ def bg_index_worker(
             errors="replace",
             env=env,
             check=False,
+            **run_kwargs,
         )
         out = (proc.stdout or "")[-8192:]
         log_file.write_text(out, encoding="utf-8")
