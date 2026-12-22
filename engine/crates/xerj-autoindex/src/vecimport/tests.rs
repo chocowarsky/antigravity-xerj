@@ -285,7 +285,7 @@ mod pinecone_mock {
                             continue;
                         }
                         let i: usize = id[1..].parse().unwrap();
-                        m.insert(id.clone(), json!({"id": id, "values": vec_of(i), "metadata": {"n": i, "even": i % 2 == 0}}));
+                        m.insert(id.clone(), json!({"id": id, "values": vec_of(i), "metadata": {"n": i, "even": i.is_multiple_of(2)}}));
                     }
                     (200, json!({"vectors": m}))
                 } else if path == "/query" {
@@ -521,7 +521,7 @@ mod pgvector_wire_mock {
     }
 
     fn ready() -> Vec<u8> {
-        pg_msg(b'Z', &[b'I'])
+        pg_msg(b'Z', b"I")
     }
 
     fn cmd_complete(tag: &str) -> Vec<u8> {
