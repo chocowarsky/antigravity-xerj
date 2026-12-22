@@ -178,7 +178,7 @@ def is_self_cla_signature(
     cla-bot reads `.contributors` from `main`, so a PR whose sole purpose is
     signing the CLA (adding the PR author's own login to `.contributors`) can
     never pass cla-bot before it is merged. This predicate lets the trusted
-    `pull_request_target` job satisfy `verification/cla-signed` for exactly
+    `workflow_run` job satisfy `verification/cla-signed` for exactly
     that PR shape.
 
     files: the PR's changed-file entries, as GitHub's compare/files API returns
