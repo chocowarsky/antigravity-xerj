@@ -1,12 +1,12 @@
 {
- "corpus": "swift-evolution",
+ "corpus": "swift-evolution","pin_date":"2026-12-22",
  "cloned_at": "2026-10-19T22:32:25Z",
  "repos": [
   {
    "repo": "swift-evolution",
    "url": "https://github.com/swiftlang/swift-evolution",
    "licence": "Apache-2.0",
-   "sha": "239be1db9902be50984e4a133a1fd769d55e2a64",
+   "sha": "3c8384861f424df9d9b5ad27793cfd4a84fddcc9",
    "files": 622,
    "bytes": 11709477,
    "review": {
