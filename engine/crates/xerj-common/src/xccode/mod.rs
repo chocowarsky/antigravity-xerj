@@ -244,12 +244,12 @@ pub fn run_code_query(
     let mut fields = fields::resolve_fields(mapping.as_ref());
     if fields.is_empty() {
         // resolve_fields returns empty only when every candidate, including
-        // `body`, is numeric on some index. Sending the historical floor
+        // `body`, has a strict type on some index. Sending the historical floor
         // would be the #1284 rejection.
         return CodeOutcome::refused(
             format!(
                 "no text field under '{pattern}' can take this query — a mapped \
-                 field is numeric, and a text query against it is rejected"
+                 field has a strict type that rejects free text"
             ),
             2,
         );
@@ -933,7 +933,7 @@ pub(crate) fn bm25_body(
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FieldLanes {
     mapped: std::collections::BTreeSet<String>,
-    numeric: std::collections::BTreeSet<String>,
+    strict: std::collections::BTreeSet<String>,
 }
 
 impl FieldLanes {
@@ -946,13 +946,13 @@ impl FieldLanes {
             return None;
         }
         Some(FieldLanes {
-            numeric: crate::code_query::numeric_property_names(mapping),
+            strict: fields::strict_fields(mapping.as_object()?),
             mapped,
         })
     }
 
     fn usable(&self, field: &str) -> bool {
-        self.mapped.contains(field) && !self.numeric.contains(field)
+        self.mapped.contains(field) && !self.strict.contains(field)
     }
 
     /// Clauses that may match on their own: [`crate::code_query::exact_id_clauses`]
@@ -968,7 +968,7 @@ impl FieldLanes {
         let mut out = crate::code_query::exact_id_clauses(
             query,
             Some(&self.mapped),
-            Some(&self.numeric),
+            Some(&self.strict),
             &content,
             crate::code_query::IdCitation::Constant,
         );

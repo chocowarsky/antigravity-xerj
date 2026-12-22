@@ -20,7 +20,7 @@ const INSTALL_PATH_DOCS: &[&str] = &[
     "landing/docs/cli.html",
     "landing/llms.txt",
     "README.md",
-    "AGENTS.md",
+    "docs/UPSTREAM_AGENTS.md",
 ];
 
 #[test]

@@ -838,7 +838,7 @@ pub fn mapped_property_names(mapping: &Value) -> Option<BTreeSet<String>> {
 /// Types stored as `long` or `double`. A `multi_match`, `term`, or
 /// `match_phrase` that names one fails with `For input string: "<query>"`
 /// (#1284). `keyword` is not in this list: `name` stays an exact term.
-fn is_numeric_mapping_type(ty: &str) -> bool {
+pub(crate) fn is_numeric_mapping_type(ty: &str) -> bool {
     matches!(
         ty,
         "long"

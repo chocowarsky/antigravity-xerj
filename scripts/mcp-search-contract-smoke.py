@@ -35,6 +35,10 @@ def main():
             requests.append(("GET", self.path, None))
             if self.path == "/":
                 self.respond({"version": {"number": "8.13.0"}, "cluster_name": "fixture"})
+            elif self.path == "/v1/embedding/identity":
+                self.respond({"data": {"version": 1, "backend": "lexical",
+                                       "identity_sha256": "a" * 64, "dimensions": 384,
+                                       "semantic_contract": "fixture", "resumable": True}})
             elif self.path == "/_cluster/health":
                 self.respond({"status": "green", "number_of_nodes": 1})
             elif self.path.startswith("/_cat/indices?"):
@@ -77,7 +81,11 @@ def main():
             prior = None
             for field in ("query_dsl", "query"):
                 response = successful({"index": "docs", field: clause, "max_tokens": 100000})
-                assert requests == [("POST", "/docs/_search", {"query": clause})], requests
+                assert requests == [
+                    ("POST", "/docs/_search", {"query": clause}),
+                    ("GET", "/v1/embedding/identity", None),
+                ], requests
+                assert response["_xerj"]["embed_mode"] == "lexical", response
                 returned = response["hits"]["hits"]
                 assert [h["_source"] for h in returned] == [h["_source"] for h in hits], "nonbinding budget must retain full evidence"
                 assert returned[0]["match_line"] == 1, "structured queries must retain passage locations"

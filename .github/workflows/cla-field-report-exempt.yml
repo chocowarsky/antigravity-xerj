@@ -23,12 +23,10 @@ name: CLA field-report exemption
 # to cla-bot and gets the full gate. The predicates are the same code the
 # internal trailer gate uses, so they cannot drift.
 #
-# Why pull_request_target, not pull_request: only that event's token can write a
-# commit status on a fork pull request, and both kinds come from exactly those
-# forks. This job is safe under the elevated token because it NEVER checks out or
-# runs the pull request's code — it checks out the trusted base ref, reads the
-# changed FILE LIST, commits and `.contributors` contents from the API as data,
-# and posts a status. Do not add a checkout of the PR head here.
+# Run separately from CI so fork pull requests never get write permissions.
+# workflow_run executes the trusted default-branch workflow. Only read GitHub
+# API metadata and base code here. Never check out PR code, use a PR cache,
+# or download build artifacts in this job.
 #
 # Binding to the head SHA: every input is read pinned to
 # compare/<base.sha>...<head.sha> (and contents?ref=<sha>), and the status is
@@ -45,8 +43,9 @@ name: CLA field-report exemption
 # it never reddens the PR; cla-bot simply remains authoritative in that case.
 
 on:
-  pull_request_target:
-    branches: [main]
+  workflow_run:
+    workflows: [CI]
+    types: [requested]
 
 permissions:
   contents: read
@@ -54,31 +53,42 @@ permissions:
   statuses: write
 
 concurrency:
-  group: cla-fr-exempt-${{ github.event.pull_request.number }}
+  group: cla-fr-exempt-${{ github.event.workflow_run.head_sha }}
   cancel-in-progress: true
 
 jobs:
   field-report-exempt:
     name: Field-report CLA exemption
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/ci.yml'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      # Trusted base code ONLY — never the PR head. This runs under the elevated
-      # pull_request_target token and must not execute untrusted contributor code.
-      - uses: actions/checkout@v4
+      # github.sha on workflow_run is the trusted default-branch commit.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Provide verification/cla-signed for a field-report-only or self-CLA-signature PR
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.sha }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO_ID: ${{ github.event.workflow_run.head_repository.id }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # workflow_run.pull_requests can be empty for forks. Resolve the exact
+          # open PR and refuse stale, missing or ambiguous associations.
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_REPO_ID" =~ ^[0-9]+$ ]] || exit 1
+          PR_NUMBER=$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls?per_page=100" --paginate --jq '
+            .[] | select(.state == "open" and .base.ref == "main"
+              and .base.repo.full_name == env.REPO and .head.sha == env.HEAD_SHA
+              and (.head.repo.id | tostring) == env.HEAD_REPO_ID) | .number')
+          if ! [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "No unique current pull request for this CI run. No status posted."
+            exit 0
+          fi
           # Changed paths of EXACTLY head.sha (pinned compare, not the moving
           # pulls/N/files list). A rename also emits its source path. The compare
           # API caps the file list at 300, so a list that long is untrustworthy

@@ -682,8 +682,18 @@ class WiringTests(unittest.TestCase):
         self.assertIn("persist-credentials: false", text)
         self.assertNotIn("head.ref", text)
         # It must never run the PR's own code under the elevated token.
-        self.assertIn("pull_request_target", text)
-        self.assertIn("base.sha", text)
+        self.assertNotIn("pull_request_target:", text)
+        self.assertIn("workflow_run:", text)
+        self.assertIn("workflows: [CI]", text)
+        self.assertIn("github.event.workflow_run.event == 'pull_request'", text)
+        self.assertIn("github.event.workflow_run.path == '.github/workflows/ci.yml'", text)
+        self.assertIn("ref: ${{ github.sha }}", text)
+        self.assertIn("BASE_SHA: ${{ github.sha }}", text)
+        self.assertIn("HEAD_SHA: ${{ github.event.workflow_run.head_sha }}", text)
+        self.assertIn('.base.ref == "main"', text)
+        self.assertIn(".head.sha == env.HEAD_SHA", text)
+        self.assertIn(".head.repo.id", text)
+        self.assertNotIn("download-artifact", text)
 
 
 if __name__ == "__main__":

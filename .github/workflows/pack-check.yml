@@ -1,0 +1,88 @@
+name: Pack checks (no publication)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/pack-check.yml'
+      - '.github/workflows/pack-publish.yml'
+      - 'tools/packs/rust-vulns/**'
+      - 'tools/packs/agent-session-trajectories/**'
+      - 'tools/hub-packs/consumer_e2e.sh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pack-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        slug: [rust-vulns, agent-session-trajectories]
+    env:
+      SLUG: ${{ matrix.slug }}
+      REGISTRY: registry-src/tools/xerj-code/hub
+      BACKLOG: registry-src/tools/xerj-code/hub/backlog/backlog-100.json
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: corpus-hub
+          path: registry-src
+          sparse-checkout: tools/xerj-code/hub
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@032958afbdc797a9164d3bc0b56325c1308924a5 # 1.97.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: engine
+      - name: Build the test binary
+        working-directory: engine
+        run: cargo build --locked --profile ci-test -p xerj-server
+      - name: Verify the record pack and hubpack with disposable keys
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          bin="$GITHUB_WORKSPACE/engine/target/ci-test/xerj"
+          tmp=$(mktemp -d "$RUNNER_TEMP/pack-check.XXXXXX")
+          cleanup() {
+            if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; fi
+            rm -f "$tmp/record.key" "$tmp/hub.key"
+          }
+          trap cleanup EXIT
+          export XERJ_CODE_HOME="$tmp/home"
+          "$bin" corpus build "$SLUG" --recipe "tools/packs/$SLUG/recipe.toml"
+          pack="$XERJ_CODE_HOME/builds/$SLUG/pack/$SLUG"
+          "$bin" corpus keygen --out "$tmp/record"
+          "$bin" corpus sign "$pack" --key "$tmp/record.key"
+          XERJ_CODE_HOME="$tmp/verify" "$bin" corpus add "$SLUG" --from "$pack" --verify-sig "$tmp/record.pub"
+
+          mkdir -p "$tmp/data" "$tmp/out"
+          printf '[limits]\nsnapshot_repo_allowlist = ["%s"]\n' "$tmp/out" > "$tmp/config.toml"
+          url=http://127.0.0.1:19200
+          "$bin" --insecure --bind 127.0.0.1 --port 19200 --data-dir "$tmp/data" \
+            --config "$tmp/config.toml" > "$tmp/node.log" 2>&1 &
+          pid=$!
+          curl -fsS --retry 12 --retry-connrefused --retry-delay 2 --max-time 3 \
+            "$url/_cluster/health" >/dev/null || { tail -50 "$tmp/node.log"; exit 1; }
+
+          # Only the test consumer sees this key. Release trust roots are unchanged.
+          "$bin" corpus keygen --out "$tmp/hub"
+          pub=$(cat "$tmp/hub.pub")
+          test -n "$pub"
+          "$bin" hub build-pack "$SLUG" --from-pack "$pack" --out "$tmp/out" \
+            --url "$url" --sign-key "$tmp/hub.key" | tee "$tmp/build.txt"
+          read -r kind name pin8 _ < <(tail -n 1 "$tmp/build.txt")
+          [[ "$kind" == pack && "$name" == "$SLUG" && "$pin8" =~ ^[a-f0-9]{8}$ ]]
+          archive="$tmp/out/$SLUG-$pin8.hubpack.tar.zst"
+          bash tools/hub-packs/ed25519.sh verify "$pub" "$archive" "$archive.sig"
+          XERJ_HUB_PUBKEY="$pub" bash tools/hub-packs/consumer_e2e.sh \
+            "$bin" "$SLUG" "$pin8" "pack-$SLUG-$pin8" "$tmp/out" "$tmp/hub.key"
