@@ -2,7 +2,7 @@ name: Antigravity Native Plugin Verification
 
 on:
   push:
-    branches: [main]
+    branches: [ci/verify-plugin-release]
     paths:
       - 'plugin.json'
       - 'mcp_config.json'
