@@ -39,7 +39,8 @@ fn served(include_hub: bool) -> usize {
 fn doc_files(root: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = [
         "README.md",
-        "AGENTS.md",
+        "docs/UPSTREAM_AGENTS.md",
+        "rules/AGENTS.md",
         "landing/llms.txt",
         "landing/llms-full.txt",
     ]

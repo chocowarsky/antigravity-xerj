@@ -57,6 +57,8 @@ What this installs & configures automatically:
 4. Optional flags: `-WithModel` / `--with-model` (wires `--facts-model-dir` for XERJ Query-1 `xerj_facts_ask`), `-Secure` / `--secure` (enables `admin.key` API-key auth).
 5. Runs `xerj autoindex --skills` so installed Antigravity skills are searchable too.
 
+If Windows cannot find `xerj`, check how you installed the binary. The PowerShell installer (`get.ps1`) uses `%LOCALAPPDATA%\Programs\xerj`. The shell installer uses `~/.local/bin`, including on Windows under Git Bash. Restart your terminal and editor after changing `PATH`.
+
 ### Option B — Direct `agy` CLI Install (Root Plugin)
 
 After installing `xerj` on your `PATH`, install directly from the repository root:
@@ -76,6 +78,21 @@ xerj init --platform antigravity
 ```
 
 This detects `.agents/` (or creates it with `--platform antigravity`) and writes `.agents/mcp_config.json`, `.agents/skills/xerj/SKILL.md`, `.agents/skills/xerj-hub/SKILL.md`, and an `AGENTS.md` section.
+
+### Running a local node manually
+
+Skip this step if the installer already started a service. Keep the node's data directory **outside any folder you will autoindex**. Otherwise the indexer can read its own changing storage. For example, keep the project in `~/my-project` and the data in `~/xerj-data`.
+
+Start the authenticated node in a shell, then wait for first startup to create the key before running the client commands.
+
+```sh
+xerj --data-dir ~/xerj-data &
+# After the node starts
+export XERJ_API_KEY="$(cat ~/xerj-data/admin.key)"
+xerj autoindex ~/my-project
+```
+
+For a disposable local test on a single-user machine, you can instead start a loopback-only node with `xerj --insecure --data-dir ~/xerj-data &`. This mode disables authentication and TLS. Keep it off shared hosts and networks.
 
 ---
 

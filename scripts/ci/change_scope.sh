@@ -41,7 +41,7 @@ is_test_input() {
     landing/pricing/index.html|landing/demo/index.html) return 0 ;;
     # MCP tool counts stated for main (xerj-mcp/tests/doc_tool_counts.rs):
     # AGENTS.md, landing/docs/**/*.html and the top-level landing pages.
-    AGENTS.md|landing/docs/*.html) return 0 ;;
+    AGENTS.md|docs/UPSTREAM_AGENTS.md|rules/AGENTS.md|landing/docs/*.html) return 0 ;;
     landing/*/*) ;;
     landing/*.html) return 0 ;;
     # Installer scripts: linted + exercised by the use-case smoke job.

@@ -537,7 +537,7 @@ jobs:
       # the tests themselves ran in 1m52s.
       - name: Unit + integration tests
         working-directory: engine
-        run: cargo test --profile ci-test --workspace -- --test-threads=2
+        run: cargo test --profile ci-test --workspace --no-fail-fast -- --test-threads=2
 
       # Issue #372. `--test-threads=2` above is a deliberate configuration, and
       # it is not the one a contributor gets: plain `cargo test` runs one thread
