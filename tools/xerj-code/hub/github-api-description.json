@@ -1,12 +1,12 @@
 {
- "corpus": "github-api-description",
+ "corpus": "github-api-description","pin_date":"2026-12-22",
  "cloned_at": "2026-10-02T16:02:50Z",
  "repos": [
   {
    "repo": "github-api-description",
    "url": "https://github.com/github/rest-api-description",
    "licence": "MIT",
-   "sha": "7bdf5f00553689c2dabb027685cf29081093767e",
+   "sha": "969698b2f8d0d511d3ed208a3868d0772d4f5df6",
    "files": 419,
    "bytes": 7866761214,
    "review": {
