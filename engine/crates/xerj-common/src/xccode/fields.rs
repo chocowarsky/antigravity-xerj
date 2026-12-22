@@ -57,17 +57,17 @@ pub fn resolve_fields(mapping: Option<&Value>) -> Vec<String> {
             }
         }
     }
-    // A field any index maps as numeric cannot ride the wildcard
+    // A field any index maps as strictly typed cannot ride the wildcard
     // `multi_match`: the engine rejects the whole query with
     // `For input string: "<query>"` (#1284). One long `title` among 132
     // indices is enough. Keyword stays — that is the measured code-corpus
     // list, and a keyword is not this rejection.
-    let numeric = numeric_fields(obj);
+    let strict = strict_fields(obj);
     let mut out: Vec<String> = FIELDS
         .iter()
         .filter(|f| {
             let base = f.split('^').next().unwrap_or(f);
-            present.contains(base) && !numeric.contains(base)
+            present.contains(base) && !strict.contains(base)
         })
         .map(|s| s.to_string())
         .collect();
@@ -85,7 +85,7 @@ pub fn resolve_fields(mapping: Option<&Value>) -> Vec<String> {
     // code-family hit and took the whole top-10; at ^0.5 the family stays
     // searchable (same 39 total hits) while the needle docs keep their
     // code-family scores.
-    if present.contains("text") && !numeric.contains("text") {
+    if present.contains("text") && !strict.contains("text") {
         out.push("text^0.5".to_string());
     }
     // #1244 coverage gate: an own field joins the ^0.5 union only when at
@@ -124,7 +124,7 @@ pub fn resolve_fields(mapping: Option<&Value>) -> Vec<String> {
     // That also ends the alphabetical-cap failure the #1244 gate was
     // partly compensating for ($comment kept, Summary cut).
     let min_union_indices = obj.len().div_ceil(4);
-    let own_gated = own_recall_legs(obj, min_union_indices, &numeric);
+    let own_gated = own_recall_legs(obj, min_union_indices, &strict);
     if out.is_empty() {
         // #1158: a raw-JSON corpus (ghsa-db's advisory mirrors, OSV) maps
         // NONE of the standard content fields — every record carries its
@@ -142,13 +142,13 @@ pub fn resolve_fields(mapping: Option<&Value>) -> Vec<String> {
         // raw-JSON corpus whose shards each map different prose fields is
         // better served by its 10%-coverage fields than by a guaranteed-
         // wrong `body`.
-        let mut own_any = own_text_fields(obj, 1, &numeric);
+        let mut own_any = own_text_fields(obj, 1, &strict);
         own_any.truncate(MAX_OWN_FIELDS);
         if own_any.is_empty() {
             // `body` is the historical floor for a mapping that names no
             // text field. It is not a floor when some index maps `body` as
-            // numeric: sending it is the #1284 rejection, not a silent zero.
-            if numeric.contains("body") {
+            // a strict type: sending it is the #1284 rejection, not a silent zero.
+            if strict.contains("body") {
                 Vec::new()
             } else {
                 vec!["body".to_string()]
@@ -186,38 +186,21 @@ pub fn resolve_fields(mapping: Option<&Value>) -> Vec<String> {
 /// ride the query.
 const MAX_OWN_FIELDS: usize = 24;
 
-/// Types the engine stores as `long` or `double` (`es_type_to_field_type` in
-/// `xerj-engine`). A `multi_match` naming one of these fails the index with
-/// `For input string: "<query>"` (#1284), and a wildcard fails every index
-/// with it.
-fn is_numeric_mapping_type(t: &str) -> bool {
-    matches!(
-        t,
-        "long"
-            | "integer"
-            | "short"
-            | "byte"
-            | "unsigned_long"
-            | "double"
-            | "float"
-            | "half_float"
-            | "scaled_float"
-    )
-}
-
-/// Field names any index in the union maps as numeric.
-fn numeric_fields(obj: &serde_json::Map<String, Value>) -> std::collections::BTreeSet<String> {
+/// A free-text clause fails the whole wildcard search if even one index
+/// maps the field to a type with a strict input parser (#1284, #3511).
+pub(super) fn strict_fields(
+    obj: &serde_json::Map<String, Value>,
+) -> std::collections::BTreeSet<String> {
     let mut out = std::collections::BTreeSet::new();
     for m in obj.values() {
         let Some(props) = m.pointer("/mappings/properties").and_then(Value::as_object) else {
             continue;
         };
         for (key, spec) in props {
-            if spec
-                .get("type")
-                .and_then(Value::as_str)
-                .is_some_and(is_numeric_mapping_type)
-            {
+            if spec.get("type").and_then(Value::as_str).is_some_and(|ty| {
+                crate::code_query::is_numeric_mapping_type(ty)
+                    || matches!(ty, "boolean" | "date" | "date_nanos" | "ip")
+            }) {
                 out.insert(key.clone());
             }
         }
@@ -235,7 +218,7 @@ fn numeric_fields(obj: &serde_json::Map<String, Value>) -> std::collections::BTr
 fn own_text_fields(
     obj: &serde_json::Map<String, Value>,
     min_indices: usize,
-    numeric: &std::collections::BTreeSet<String>,
+    strict: &std::collections::BTreeSet<String>,
 ) -> Vec<String> {
     const AX: &str = "ax_";
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
@@ -251,7 +234,7 @@ fn own_text_fields(
             // #1237: `impl` is the symbol-record implementation field queried
             // by its own dedicated BM25 leg under `--fuse-symbols`; never fold
             // it into the file-level `multi_match` over `body`/`defs`/`title`.
-            if searchable && !key.starts_with(AX) && key != "impl" && !numeric.contains(key) {
+            if searchable && !key.starts_with(AX) && key != "impl" && !strict.contains(key) {
                 *counts.entry(key.clone()).or_insert(0) += 1;
             }
         }
@@ -283,7 +266,7 @@ fn own_text_fields(
 fn own_recall_legs(
     obj: &serde_json::Map<String, Value>,
     min_union_indices: usize,
-    numeric: &std::collections::BTreeSet<String>,
+    strict: &std::collections::BTreeSet<String>,
 ) -> Vec<String> {
     const STANDARD: [&str; 4] = ["body", "defs", "title", "defs_expanded"];
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
@@ -297,7 +280,7 @@ fn own_recall_legs(
             .filter(|(key, spec)| {
                 !key.starts_with("ax_")
                     && *key != "impl"
-                    && !numeric.contains(*key)
+                    && !strict.contains(*key)
                     && spec
                         .get("type")
                         .and_then(Value::as_str)
@@ -894,7 +877,7 @@ mod tests {
     }
 
     /// A keyword `title` is the measured code-corpus list. Dropping it would
-    /// move BM25. Only a numeric mapping is poison.
+    /// move BM25. Keywords accept arbitrary text.
     #[test]
     fn keyword_title_stays_in_the_measured_field_list() {
         let m = json!({ "i": { "mappings": { "properties": {
@@ -957,6 +940,25 @@ mod tests {
             "{fields:?}"
         );
         assert!(fields.iter().any(|f| f == "body"), "{fields:?}");
+    }
+
+    #[test]
+    fn mixed_record_types_cannot_break_a_free_text_query() {
+        for ty in ["boolean", "date", "date_nanos", "ip"] {
+            let mapping = json!({
+                "notes": {"mappings": {"properties": {
+                    "body": {"type": "text"}, "summary": {"type": "text"},
+                    "title": {"type": "text"}, "name": {"type": "keyword"}
+                }}},
+                "metadata": {"mappings": {"properties": {
+                    "summary": {"type": ty}, "title": {"type": ty}, "name": {"type": ty}
+                }}}
+            });
+            assert_eq!(resolve_fields(Some(&mapping)), vec!["body"], "{ty}");
+            let lanes = super::super::FieldLanes::from_mapping(Some(&mapping)).unwrap();
+            assert!(!lanes.usable("name"), "{ty}");
+            assert!(lanes.usable("body"), "{ty}");
+        }
     }
 
     /// When `body` itself is numeric and nothing else is text, the historical
