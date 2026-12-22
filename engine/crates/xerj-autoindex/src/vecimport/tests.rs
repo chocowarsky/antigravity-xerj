@@ -365,9 +365,10 @@ mod pinecone_mock {
     #[test]
     fn pinecone_end_to_end_run_imports_and_verifies_against_mock_xerj() {
         let pc_addr = serve();
-        let stored = std::sync::Arc::new(std::sync::Mutex::new(
-            std::collections::BTreeMap::<String, Vec<f32>>::new(),
-        ));
+        let stored = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::<
+            String,
+            Vec<f32>,
+        >::new()));
         let stored_srv = std::sync::Arc::clone(&stored);
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let xerj_addr = format!("http://{}", l.local_addr().unwrap());
@@ -658,7 +659,9 @@ mod pgvector_wire_mock {
                         Some(r#"{"id":2,"emb":[0,1,0],"tag":"b"}"#),
                     ]));
                     out.extend(cmd_complete("SELECT 2"));
-                } else if sql.contains("row_to_json") && sql.contains("WHERE t.\"id\" > '2'::text::integer") {
+                } else if sql.contains("row_to_json")
+                    && sql.contains("WHERE t.\"id\" > '2'::text::integer")
+                {
                     out.extend(row_desc(&[("k", 25), ("v", 25), ("j", 25)]));
                     out.extend(data_row(&[
                         Some("10"),
