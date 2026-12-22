@@ -143,6 +143,7 @@ $mcpEnv = @{
   XERJ_URL        = $Url
   XERJ_DATA_DIR   = $DataDir
   XERJ_EMBED_MODE = $EmbedMode
+  XERJ_MCP_TOOLS  = "all"
 }
 if ($Secure) {
   $mcpEnv["XERJ_SECURE"] = "true"

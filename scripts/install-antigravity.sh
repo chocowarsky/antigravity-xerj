@@ -162,6 +162,7 @@ cat >"$PLUGIN_DEST/mcp_config.json" <<EOF
       "env": {
         "XERJ_URL": "$URL",
         "XERJ_DATA_DIR": "$DATA_DIR",
+        "XERJ_MCP_TOOLS": "all",
         "XERJ_EMBED_MODE": "$EMBED_MODE"${EXTRA_ENV}
       }
     }

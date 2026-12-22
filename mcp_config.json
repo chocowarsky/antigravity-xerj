@@ -5,6 +5,7 @@
       "args": ["mcp"],
       "env": {
         "XERJ_URL": "http://127.0.0.1:9200",
+        "XERJ_MCP_TOOLS": "all",
         "XERJ_EMBED_MODE": "neural"
       }
     }

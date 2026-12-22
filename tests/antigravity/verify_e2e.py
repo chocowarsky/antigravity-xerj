@@ -153,6 +153,8 @@ class McpClient:
     def __init__(self, xerj_bin: str, url: str, env_extra: dict[str, str] | None = None):
         env = os.environ.copy()
         env["XERJ_URL"] = url
+        # rc.107 advertises only core tools unless the full list is requested.
+        env["XERJ_MCP_TOOLS"] = "all"
         env["XERJ_DISABLE_FEEDBACK"] = "true"
         if env_extra:
             env.update(env_extra)
@@ -204,6 +206,9 @@ class McpClient:
         self, name: str, arguments: dict | None = None, allow_error: bool = False
     ) -> tuple[bool, str, float]:
         t0 = time.perf_counter()
+        # The suite checks structured fields even when the release defaults to text.
+        if name in {"xerj_search", "xerj_def"}:
+            arguments = {"format": "json", **(arguments or {})}
         res = self.rpc("tools/call", {"name": name, "arguments": arguments or {}})["result"]
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         txt = "\n".join(c.get("text", "") for c in res.get("content", []) if c.get("type") == "text")
@@ -237,6 +242,7 @@ def validate_plugin_contract(plugin_dir: Path, xerj_bin: str, validate_installed
 
     mcp_cfg = json.loads((plugin_dir / "mcp_config.json").read_text(encoding="utf-8"))
     assert mcp_cfg["mcpServers"]["xerj"]["args"] == ["mcp"]
+    assert mcp_cfg["mcpServers"]["xerj"]["env"]["XERJ_MCP_TOOLS"] == "all"
 
     rules_txt = (plugin_dir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
     assert "xerj_map" in rules_txt, "rules/AGENTS.md must direct prefix lookup to xerj_map"
